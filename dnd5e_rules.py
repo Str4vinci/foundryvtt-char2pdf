@@ -1164,6 +1164,9 @@ def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
         "class_slug": primary_class_slug(actor),
         "subclass": " / ".join(item["name"] for item in find_items(actor, "subclass")) if subclass_item else "",
         "level": total_level,
+        "rules_2014": any(
+            _mapping(item["system"].get("source")).get("rules") == "2014" for item in find_items(actor, "class")
+        ),
         "xp": _mapping(details.get("xp")).get("value"),
         "ability_rows": ability_rows,
         "saving_throw_rows": saving_throw_rows,

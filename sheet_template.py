@@ -17,7 +17,7 @@ from dnd5e_rules import (
     is_spendable_resource,
     signed,
 )
-from sheet_motion import MOTION_CSS, motion_control, motion_script
+from sheet_motion import MOTION_CSS, long_rest_button, motion_control, motion_script
 from themes import (
     THEMES,
     _sheet_palette_css,
@@ -93,6 +93,15 @@ def assign_tracker_keys(groups: dict[str, list[dict[str, Any]]], sheet_id: str) 
             entry["tracker_key"] = base if seen[base] == 1 else f"{base}-{seen[base]}"
 
 
+def _returns_on_long_rest(uses: dict[str, Any]) -> bool:
+    """Whether all uses come back. A short rest and a new day are part of a long rest."""
+    recovery = uses.get("recovery")
+    if not isinstance(recovery, list):  # exports from before dnd5e 4.0
+        return uses.get("per") in ("lr", "sr", "day")
+    periods = {entry.get("period") for entry in recovery if entry.get("type", "recoverAll") == "recoverAll"}
+    return bool(periods & {"lr", "sr", "day", "dawn", "dusk"})
+
+
 def render_v2_list(entries: list[dict[str, Any]]) -> str:
     if not entries:
         return ""
@@ -102,10 +111,11 @@ def render_v2_list(entries: list[dict[str, Any]]) -> str:
         if is_spendable_resource(entry):
             count = to_int(entry.get("uses_max"))
             key_prefix = entry["tracker_key"]
+            rest = " data-long-rest" if _returns_on_long_rest(entry["uses"]) else ""
             if is_pool_resource(entry):
                 pool_key = esc(f"{key_prefix}-pool")
                 suffix_html = (
-                    f' <span class="feature-pool">'
+                    f' <span class="feature-pool"{rest}>'
                     f'<input class="feature-pool-input" type="number" min="0" max="{count}" '
                     f'inputmode="numeric" data-persist="{pool_key}" value="{count}">'
                     f'<span class="feature-pool-sep">/</span>'
@@ -113,7 +123,7 @@ def render_v2_list(entries: list[dict[str, Any]]) -> str:
                     f'</span>'
                 )
             else:
-                suffix_html = f' <span class="feature-uses">{render_tracker_pips(count, key_prefix)}</span>'
+                suffix_html = f' <span class="feature-uses"{rest}>{render_tracker_pips(count, key_prefix)}</span>'
         rows.append(
             f'<li>{render_reference_anchor(entry["name"])}{suffix_html}</li>'
         )
@@ -651,6 +661,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
                 <input type="text" inputmode="numeric" value="1" aria-label="Hit points to remove or restore">
                 <button type="button" data-hp="damage">Damage</button>
                 <button type="button" data-hp="heal">Heal</button>
+                <button type="button" data-hp="max" title="Restore all hit points">Max</button>
               </div>
             </div>
           </section>
@@ -747,6 +758,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         </div>
       </section>
 
+      {spellcasting_section_html}
       {render_continued_page(data, limits, training_panel, emblem)}
       <section class="dnd-layout-page dnd-layout-equipment-page">
         <div class="dnd-layout-page-head">
@@ -775,7 +787,6 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         </section>
       </section>
 
-      {spellcasting_section_html}
       {render_descriptions_page(data, emblem) if data.get("include_descriptions") else ""}
     </div>
     """
@@ -2404,7 +2415,7 @@ def render_character_sheet(
     new_btns = (
         '<button type="button" id="print-sheet">Print / Save PDF</button>'
         '\n          <button type="button" id="theme-sheet" class="secondary">☾ Dark</button>'
-        f"\n          {motion_control()}"
+        f"\n          {long_rest_button(data)}\n          {motion_control()}"
     )
     html = html.replace(toggle_btn, new_btns, 1)
 

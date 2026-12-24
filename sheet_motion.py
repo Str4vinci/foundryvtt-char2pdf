@@ -1,4 +1,4 @@
-"""Optional on-screen animations of a sheet, chosen in its toolbar.
+"""What a sheet does on screen: hit point buttons, long rest, and optional animations.
 
 Everything here is limited to ``@media screen``: a printed sheet or PDF must
 never depend on the chosen style. Marks are animated with the separate
@@ -9,7 +9,9 @@ already use ``transform`` to draw them as diamonds.
 from __future__ import annotations
 
 import json
+from typing import Any
 
+from dnd5e_formulas import to_int
 from version import APP_STORAGE_VERSION
 
 STYLES = {
@@ -275,6 +277,51 @@ _SCRIPT = """
         write(current, sign < 0 ? Math.max(0, next) : most > 0 ? Math.max(now, Math.min(most, next)) : next);
         moved();
       };
+      panel.querySelector("[data-hp=max]").addEventListener("click", () => {
+        if (read(max, 0) > 0) { write(current, max.value); moved(); }
+      });
+
+      const rest = document.getElementById("long-rest"), restLabel = rest.textContent;
+      let undo = null, undoTimer;
+      const forget = () => { undo = null; rest.textContent = restLabel; clearTimeout(undoTimer); };
+      const set = (node, value) => {
+        const mark = node.type === "checkbox", before = mark ? node.checked : node.value;
+        if (String(before) === String(value)) return;
+        undo.push([node, before]);
+        put(node, value);
+      };
+      const put = (node, value) => {
+        if (node.type !== "checkbox") { write(node, value); return; }
+        node.checked = value;
+        node.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      rest.addEventListener("click", () => {
+        if (undo) {
+          const steps = undo;
+          forget();
+          for (const [node, before] of steps) put(node, before);
+          moved();
+          return;
+        }
+        undo = [];
+        if (read(max, 0) > 0) set(current, max.value);
+        set(temp, "");
+        const spent = document.querySelector("[data-persist='sheet-hitdice-spent']"), used = read(spent, 0);
+        if (used > 0) set(spent, Math.max(0, used - Number(rest.dataset.hitDice)) || "");
+        const marks = "[data-persist*='-sheet-slot-'], [data-persist*='-sheet-death-'], [data-long-rest] input[type=checkbox]";
+        document.querySelectorAll(marks).forEach((node) => set(node, false));
+        document.querySelectorAll("[data-long-rest] .feature-pool-input").forEach((node) => set(node, node.max));
+        moved();
+        if (!undo.length) { forget(); return; }
+        rest.textContent = "Undo Rest";
+        undoTimer = setTimeout(forget, 30000);
+      });
+      // Once play goes on, undoing would also throw away what came after.
+      document.addEventListener("input", (event) => { if (undo && event.isTrusted) forget(); });
+      panel.querySelector(".sheet-hp-actions").addEventListener("click", (event) => {
+        if (undo && event.target.dataset.hp) forget();
+      });
+
       panel.querySelector("[data-hp=damage]").addEventListener("click", () => change(-1));
       panel.querySelector("[data-hp=heal]").addEventListener("click", () => change(1));
       current.addEventListener("change", moved);
@@ -303,6 +350,14 @@ def motion_control() -> str:
     """The toolbar menu that picks a style."""
     options = "".join(f'<option value="{key}">{label}</option>' for key, label in STYLES.items())
     return f'<label class="sheet-motion-pick">Animations <select id="motion-sheet">{options}</select></label>'
+
+
+def long_rest_button(data: dict[str, Any]) -> str:
+    """Restores what a long rest does. In the 2014 rules only half of the hit dice return."""
+    level = to_int(data["level"])
+    dice = max(1, level // 2) if data.get("rules_2014") else level
+    title = "Restores hit points, hit dice, spell slots, and features that return on a rest"
+    return f'<button type="button" id="long-rest" class="secondary" data-hit-dice="{dice}" title="{title}">Long Rest</button>'
 
 
 def motion_script(sheet_id: str) -> str:

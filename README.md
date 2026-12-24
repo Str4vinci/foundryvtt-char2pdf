@@ -72,6 +72,10 @@ To add a typeface or refresh the set, edit `FAMILIES` in `tools/fetch_fonts.py` 
 
 Every generated HTML sheet also includes an in-browser theme toggle that cycles `light` → `dark` → `mono` regardless of the initial mode.
 
+## At the table
+
+On screen, an HTML sheet has Damage, Heal and Max buttons for hit points, and a **Long Rest** button in the toolbar. A long rest restores hit points, hit dice (half of them for 2014 classes), spell slots, death saves, and features whose export says that they return on a rest. Features without that information keep their marks. Click **Undo Rest** within 30 seconds to take it back.
+
 ## Animations
 
 The toolbar of an HTML sheet has an **Animations** menu: Quiet (the default), Arcane, Tabletop, Ember, Runes, Clockwork, or Off. It sets how marks, hit points and the color mode switch move. The choice is saved per character. If your system asks for reduced motion, a sheet starts at Off. Printing and PDFs are never animated.
