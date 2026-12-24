@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import math
+import operator
 import re
 import unicodedata
 from typing import Any
@@ -84,7 +85,35 @@ _FORMULA_FUNCS = {
 }
 
 
+_COMPARISONS = {
+    ast.Gt: operator.gt, ast.GtE: operator.ge, ast.Lt: operator.lt, ast.LtE: operator.le,
+    ast.Eq: operator.eq, ast.NotEq: operator.ne,
+}
+
+
+def _python_conditionals(expr: str) -> str:
+    """Rewrite ``a ? b : c`` as Python. Conditions inside parentheses are not supported."""
+    test, mark, rest = expr.partition("?")
+    if not mark:
+        return expr
+    depth = 0
+    for index, char in enumerate(rest):
+        if char == "?":
+            depth += 1
+        elif char == ":" and depth:
+            depth -= 1
+        elif char == ":":
+            yes, no = _python_conditionals(rest[:index]), _python_conditionals(rest[index + 1:])
+            return f"(({yes}) if ({test}) else ({no}))"
+    raise ValueError("conditional without an alternative")
+
+
 def _eval_formula_node(node: ast.AST) -> float:
+    if isinstance(node, ast.IfExp):
+        return _eval_formula_node(node.body if _eval_formula_node(node.test) else node.orelse)
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _COMPARISONS:
+        left, right = _eval_formula_node(node.left), _eval_formula_node(node.comparators[0])
+        return float(_COMPARISONS[type(node.ops[0])](left, right))
     if isinstance(node, ast.Expression):
         return _eval_formula_node(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
@@ -159,7 +188,7 @@ def try_formula(raw: Any, ctx: dict[str, int]) -> int | None:
         if expr.lstrip("-").isdigit():
             return int(expr)
         expr = re.sub(r"@[\w.\-]+", substitute_ref, expr)
-        return int(round(_eval_formula_node(ast.parse(expr, mode="eval"))))
+        return int(round(_eval_formula_node(ast.parse(_python_conditionals(expr).strip(), mode="eval"))))
     except Exception:
         return None
 

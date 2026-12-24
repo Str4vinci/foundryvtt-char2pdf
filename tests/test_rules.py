@@ -274,13 +274,22 @@ class ActiveEffectTests(unittest.TestCase):
         self.assertEqual(context["attacks"][0]["damage"], "1d8 Piercing")
         self.assertEqual(sum("“Rage” is temporary" in notice for notice in context["notices"]), 1)
 
-    def test_conditional_formulas_are_reported_not_dropped(self) -> None:
-        monk = make_effect("Fast", ("system.attributes.movement.walk", ADD, "@details.level > 5 ? 15 : 10"),
-                           ("system.attributes.movement.fly", OVERRIDE, "@attributes.movement.walk"))
+    def test_conditional_speed_bonus(self) -> None:
+        bonus = "@classes.monk.levels > 9 ? 20 : @classes.monk.levels > 5 ? 15 : 0"
+        walk, fly = "system.attributes.movement.walk", "system.attributes.movement.fly"
+        copy_walk = make_effect("Flight", (fly, OVERRIDE, "@attributes.movement.walk"))
+        copy_walk["changes"][0]["priority"] = 4
+        fast = make_effect("Fast", (walk, ADD, bonus), (fly, ADD, bonus))
         elf = make_item("race", "Elf", movement={"walk": 30})
-        context = sheet_context(make_actor(elf, make_item("feat", "Fast", [monk])))
-        self.assertIn("“Fast” adds a conditional formula to speed, which the sheet cannot work out.", context["notices"])
-        self.assertEqual((context["speed"], context["other_speeds"]), (30, {"fly": 30}))
+        for level, speed in ((5, 30), (8, 45), (10, 50)):
+            actor = make_actor(elf, make_item("feat", "Fast", [fast, copy_walk]), classes=[make_class("Monk", level)])
+            context = sheet_context(actor)
+            self.assertEqual((context["speed"], context["other_speeds"]), (speed, {"fly": speed}))
+
+    def test_formulas_that_cannot_be_worked_out_are_reported(self) -> None:
+        odd = make_effect("Odd", ("system.attributes.movement.walk", ADD, "@details.level > 1 ? 5"))
+        notices = sheet_context(make_actor(make_item("feat", "Odd", [odd])))["notices"]
+        self.assertTrue(any("“Odd” adds" in notice and "cannot work out" in notice for notice in notices))
 
     def test_old_armor_class_effects_are_ignored_like_in_foundry(self) -> None:
         change = "system.attributes.ac.value"

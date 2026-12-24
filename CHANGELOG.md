@@ -88,8 +88,9 @@ Foundry once.
   the total, not what was left on export day.
 - Warlock Pact slots, hit dice of several classes, and the speed and bonus
   fields of dnd5e 6.x are read. Older 3.x layouts still work.
-- Active effects are applied. Temporary ones, such as a rage that was running on
-  export day, are left out and mentioned. What cannot be applied is listed above the sheet
+- Active effects are applied, including bonuses with a condition, such as a
+  monk's speed. Temporary ones, such as a rage that was running on export day,
+  are left out and mentioned. What cannot be applied is listed above the sheet
   on screen, in the web UI, and as `note:` lines in the terminal.
 
 ### Nothing left out

@@ -579,7 +579,6 @@ def movement_speeds(actor: dict[str, Any], ctx: dict[str, int]) -> dict[str, int
     too_heavy = any(to_int(item["system"].get("strength")) > ctx["@abilities.str.value"] for item in armor)
     reduction = 10 if too_heavy and not ignores_armor else 0
     speeds = {}
-    ctx = {**ctx, "@attributes.movement.walk": flat_bonus(movement["speeds"].get("walk"), ctx)}
     for kind in MOVEMENT_TYPES:
         speed = flat_bonus(movement["speeds"].get(kind), ctx)
         if speed > 0:
