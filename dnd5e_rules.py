@@ -5,16 +5,30 @@ Pure data in, data out: nothing here knows about HTML, themes, or files.
 
 from __future__ import annotations
 
-import ast
+import hashlib
 import html
 import math
 import re
 from collections import defaultdict
 from typing import Any
 
-from themes import CLASS_THEME_COLORS
+from dnd5e_actor import MOVEMENT_TYPES, SENSE_TYPES, prepare_actor
+from dnd5e_formulas import (
+    ABILITY_ORDER,
+    _mapping,
+    advancement_records,
+    build_formula_context,
+    class_identifier,
+    find_items,
+    flat_bonus,
+    has_dice,
+    resolve_formula,
+    slugify,
+    substitute_refs,
+    to_int,
+    to_number,
+)
 
-ABILITY_ORDER = ["str", "dex", "con", "int", "wis", "cha"]
 ABILITY_LABELS = {
     "str": "Strength",
     "dex": "Dexterity",
@@ -60,10 +74,58 @@ SKILLS = [
     ("ste", "Stealth", "dex"),
     ("sur", "Survival", "wis"),
 ]
+# Foundry codes whose title-cased form would read wrong. Everything else goes
+# through pretty_code().
 LANGUAGE_LABELS = {
-    "common": "Common",
-    "dwarvish": "Dwarvish",
-    "elvish": "Elvish",
+    "cant": "Thieves' Cant",
+    "deep": "Deep Speech",
+    "sign": "Common Sign Language",
+}
+TOOL_LABELS = {
+    "alchemist": "Alchemist's Supplies",
+    "art": "Artisan's Tools",
+    "brewer": "Brewer's Supplies",
+    "calligrapher": "Calligrapher's Supplies",
+    "card": "Playing Cards",
+    "carpenter": "Carpenter's Tools",
+    "cartographer": "Cartographer's Tools",
+    "chess": "Dragonchess Set",
+    "cobbler": "Cobbler's Tools",
+    "cook": "Cook's Utensils",
+    "disg": "Disguise Kit",
+    "forg": "Forgery Kit",
+    "game": "Gaming Set",
+    "glassblower": "Glassblower's Tools",
+    "herb": "Herbalism Kit",
+    "jeweler": "Jeweler's Tools",
+    "leatherworker": "Leatherworker's Tools",
+    "mason": "Mason's Tools",
+    "music": "Musical Instrument",
+    "navg": "Navigator's Tools",
+    "painter": "Painter's Supplies",
+    "panflute": "Pan Flute",
+    "pois": "Poisoner's Kit",
+    "potter": "Potter's Tools",
+    "smith": "Smith's Tools",
+    "thief": "Thieves' Tools",
+    "tinker": "Tinker's Tools",
+    "vehicle": "Vehicles",
+    "weaver": "Weaver's Tools",
+    "woodcarver": "Woodcarver's Tools",
+}
+WEAPON_LABELS = {
+    "handcrossbow": "Hand Crossbow",
+    "heavycrossbow": "Heavy Crossbow",
+    "lightcrossbow": "Light Crossbow",
+    "lighthammer": "Light Hammer",
+    "warpick": "War Pick",
+}
+# Trait key in the export -> how the sheet names it.
+DEFENSE_LABELS = {
+    "dr": "Resistances",
+    "di": "Immunities",
+    "dv": "Vulnerabilities",
+    "ci": "Condition Immunities",
 }
 ARMOR_PROF_LABELS = {
     "lgt": "Light Armor",
@@ -74,11 +136,6 @@ ARMOR_PROF_LABELS = {
 WEAPON_PROF_LABELS = {
     "sim": "Simple Weapons",
     "mar": "Martial Weapons",
-}
-PREPARED_LABELS = {
-    0: "",
-    1: "Prepared",
-    2: "Always",
 }
 UNIT_LABELS = {
     "ft": "ft",
@@ -126,36 +183,6 @@ SPENDABLE_RESOURCE_IDS: frozenset[str] = frozenset({
 })
 
 
-def slugify(value: str) -> str:
-    value = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-    return value or "character"
-
-
-def to_number(value: Any, default: float = 0) -> float:
-    if value in (None, ""):
-        return default
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).strip())
-    except ValueError:
-        return default
-
-
-def to_int(value: Any, default: int = 0) -> int:
-    return int(round(to_number(value, default)))
-
-
-def _mapping(value: Any) -> dict[str, Any]:
-    """Return ``value`` when it is a dict, else an empty dict.
-
-    Exports are machine-written, but hand-edited copies exist: a field that is
-    present yet null must be tolerated exactly like a missing one instead of
-    crashing derivation.
-    """
-    return value if isinstance(value, dict) else {}
-
-
 def is_spendable_resource(entry: dict[str, Any]) -> bool:
     if to_int(entry.get("uses_max")) < 1:
         return False
@@ -172,145 +199,6 @@ def is_pool_resource(entry: dict[str, Any]) -> bool:
     return slugify(entry.get("name", "")) in POOL_RESOURCE_IDS
 
 
-_FORMULA_FUNCS = {
-    "max": max,
-    "min": min,
-    "abs": abs,
-    "floor": math.floor,
-    "ceil": math.ceil,
-    "round": round,
-}
-
-
-def _eval_formula_node(node: ast.AST) -> float:
-    if isinstance(node, ast.Expression):
-        return _eval_formula_node(node.body)
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        return float(node.value)
-    if isinstance(node, ast.UnaryOp):
-        operand = _eval_formula_node(node.operand)
-        if isinstance(node.op, ast.USub):
-            return -operand
-        if isinstance(node.op, ast.UAdd):
-            return operand
-        raise ValueError("unsupported unary op")
-    if isinstance(node, ast.BinOp):
-        left = _eval_formula_node(node.left)
-        right = _eval_formula_node(node.right)
-        if isinstance(node.op, ast.Add):
-            return left + right
-        if isinstance(node.op, ast.Sub):
-            return left - right
-        if isinstance(node.op, ast.Mult):
-            return left * right
-        if isinstance(node.op, ast.Div):
-            return left / right if right else 0.0
-        if isinstance(node.op, ast.FloorDiv):
-            return left // right if right else 0.0
-        if isinstance(node.op, ast.Mod):
-            return left % right if right else 0.0
-        raise ValueError("unsupported binop")
-    if isinstance(node, ast.Call):
-        if not isinstance(node.func, ast.Name) or node.func.id not in _FORMULA_FUNCS or node.keywords:
-            raise ValueError("disallowed call")
-        return float(_FORMULA_FUNCS[node.func.id](*(_eval_formula_node(a) for a in node.args)))
-    raise ValueError(f"unsupported node {type(node).__name__}")
-
-
-def resolve_formula(raw: Any, ctx: dict[str, int]) -> int:
-    if isinstance(raw, bool):
-        return 0
-    if isinstance(raw, (int, float)):
-        return int(round(raw))
-    if not isinstance(raw, str):
-        return 0
-
-    def substitute_ref(match: re.Match[str]) -> str:
-        """Replace one ``@reference`` with its value from ``ctx``.
-
-        Foundry writes glued arithmetic like ``@abilities.int.mod-1`` without
-        spaces, and the reference pattern would otherwise swallow the ``-1``
-        as part of the name. When the full reference is unknown, retry without
-        a trailing ``-<number>`` before giving up, so the suffix stays in the
-        expression as subtraction.
-        """
-        ref = match.group(0)
-        if ref in ctx:
-            return str(ctx[ref])
-        split = re.fullmatch(r"(.+)-(\d+)", ref)
-        if split:
-            base = split.group(1)
-            if base in ctx:
-                return f"{ctx[base]}-{split.group(2)}"
-        return "0"
-
-    expr = raw.strip()
-    if not expr:
-        return 0
-    try:
-        if expr.lstrip("-").isdigit():
-            return int(expr)
-        expr = re.sub(r"@[\w.\-]+", substitute_ref, expr)
-        return int(round(_eval_formula_node(ast.parse(expr, mode="eval"))))
-    except Exception:
-        return 0
-
-
-def build_formula_context(actor: dict[str, Any]) -> dict[str, int]:
-    system = actor.get("system", {}) or {}
-    abilities = system.get("abilities", {}) or {}
-    classes = list(find_items(actor, "class"))
-    total_level = sum(to_int(c.get("system", {}).get("levels")) for c in classes)
-    ctx: dict[str, int] = {
-        "@prof": proficiency_bonus(total_level),
-        "@details.level": total_level,
-        "@classes.level": total_level,
-    }
-    for code in ABILITY_ORDER:
-        score = to_int((abilities.get(code) or {}).get("value"))
-        mod = ability_mod(score)
-        ctx[f"@abilities.{code}.mod"] = mod
-        ctx[f"@abilities.{code}.value"] = score
-        ctx[f"@abilities.{code}.save"] = mod
-    for cls in classes:
-        cls_sys = cls.get("system", {}) or {}
-        cls_id = (cls_sys.get("identifier") or slugify(cls.get("name", ""))).lower()
-        levels = to_int(cls_sys.get("levels"))
-        ctx[f"@classes.{cls_id}.levels"] = levels
-        adv = cls_sys.get("advancement") or {}
-        adv_iter = adv.values() if isinstance(adv, dict) else adv
-        for record in adv_iter:
-            if not isinstance(record, dict) or record.get("type") != "ScaleValue":
-                continue
-            cfg = record.get("configuration", {}) or {}
-            scale_id = (cfg.get("identifier") or "").strip().lower()
-            if not scale_id:
-                continue
-            best: int | None = None
-            for lvl_key, entry in (cfg.get("scale") or {}).items():
-                try:
-                    lvl = int(lvl_key)
-                except (TypeError, ValueError):
-                    continue
-                if lvl > levels:
-                    continue
-                value = entry.get("value") if isinstance(entry, dict) else entry
-                resolved = to_int(value)
-                if resolved:
-                    best = resolved
-            if best is not None:
-                ctx[f"@scale.{cls_id}.{scale_id}"] = best
-    return ctx
-
-
-def ability_mod(score: int) -> int:
-    return math.floor((score - 10) / 2)
-
-
-def proficiency_bonus(level: int) -> int:
-    return 2 + max(level - 1, 0) // 4
-
-
 def signed(value: int) -> str:
     return f"{value:+d}"
 
@@ -325,6 +213,40 @@ def pretty_code(code: str) -> str:
     return code.replace("-", " ").replace("_", " ").title()
 
 
+_ENRICHER_RE = re.compile(r"\[\[(/?\w*)\s*([^\]]*)\]\](?:\{([^}]*)\})?")
+_REFERENCE_RE = re.compile(r"&Reference\[([^\]]+)\](?:\{([^}]*)\})?", re.IGNORECASE)
+
+
+def _enricher_text(match: re.Match[str]) -> str:
+    """Readable text for a Foundry inline command such as ``[[/save dex 15]]``."""
+    command, body, label = match.group(1).lower(), match.group(2).strip(), match.group(3)
+    if label:
+        return label
+    if command == "lookup":
+        return ""  # a value from the live actor; there is nothing to print
+    options = dict(re.findall(r"(\w+)=(\S+)", body))
+    words = [word for word in re.sub(r"\w+=\S+", "", body).split() if word != "average"]
+    if command in ("/save", "/check", "/skill", "/tool", "/concentration"):
+        dc = options.get("dc") or next((word for word in words if word.isdigit()), "")
+        subject = options.get("skill") or options.get("tool") or options.get("ability")
+        subject = subject or next((word for word in words if not word.isdigit()), "")
+        names = {code: name for code, name, _ability in SKILLS} | ABILITY_LABELS | TOOL_LABELS
+        kind = {"/save": "saving throw", "/concentration": "concentration check"}.get(command, "check")
+        return " ".join(part for part in (f"DC {dc}" if dc else "", names.get(subject, pretty_code(subject)), kind) if part)
+    if command in ("/heal", "/healing"):
+        return f"{' '.join(words)} hit points".strip()
+    if command.startswith("/") or not command:
+        return " ".join(words) or body
+    return f"{command} {body}".strip()  # a bare roll: [[2d6 + 1]]
+
+
+def _reference_text(match: re.Match[str]) -> str:
+    if match.group(2):
+        return match.group(2)
+    first = match.group(1).split(" apply=")[0].strip()
+    return pretty_code(first.split("=", 1)[-1])
+
+
 def normalize_foundry_refs(text: str) -> str:
     if not text:
         return ""
@@ -337,17 +259,16 @@ def normalize_foundry_refs(text: str) -> str:
         parts = [part.strip() for part in inner.split("|")]
         return next((part for part in reversed(parts) if part), "")
 
+    text = re.sub(r"@Embed\[[^\]]*\](?:\{[^}]*\})?", "", text)
     text = re.sub(r"@\w+\[([^\]]+)\](?:\{([^}]+)\})?", macro_replacer, text)
-    text = re.sub(r"&Reference\[(?:[^=\]]+=)?([^\]]+)\]", lambda m: pretty_code(m.group(1)), text)
-    text = re.sub(r"\[\[/damage\s+([^\]]+)\]\]", r"\1", text)
-    text = re.sub(r"\[\[/r\s+([^\]]+)\]\]", r"\1", text)
-    return text
+    text = _REFERENCE_RE.sub(_reference_text, text)
+    return _ENRICHER_RE.sub(_enricher_text, text)
 
 
 def html_to_text(value: str) -> str:
     if not value:
         return ""
-    value = normalize_foundry_refs(value)
+    value = normalize_foundry_refs(str(value))
     value = re.sub(r"<\s*br\s*/?\s*>", "\n", value, flags=re.IGNORECASE)
     value = re.sub(r"</\s*(p|div|li|h\d|tr)\s*>", "\n", value, flags=re.IGNORECASE)
     value = re.sub(r"<[^>]+>", "", value)
@@ -461,30 +382,8 @@ def format_spell_properties(properties: list[str]) -> str:
     return ", ".join(labels)
 
 
-def format_currency(currency: dict[str, Any]) -> str:
-    parts = []
-    for coin in ["pp", "gp", "ep", "sp", "cp"]:
-        amount = currency.get(coin, 0)
-        if amount:
-            parts.append(f"{amount} {coin.upper()}")
-    return ", ".join(parts) or "None"
-
-
 def coin_counts(currency: dict[str, Any]) -> dict[str, int]:
     return {coin: to_int(currency.get(coin, 0)) for coin in ["cp", "sp", "ep", "gp", "pp"]}
-
-
-def total_weight(items: list[dict[str, Any]]) -> float:
-    total = 0.0
-    for item in items:
-        quantity = to_number(item.get("system", {}).get("quantity"), 1)
-        weight = to_number(item.get("system", {}).get("weight", {}).get("value"))
-        total += quantity * weight
-    return total
-
-
-def find_items(actor: dict[str, Any], item_type: str) -> list[dict[str, Any]]:
-    return [item for item in actor.get("items") or [] if item.get("type") == item_type]
 
 
 def human_school(code: str) -> str:
@@ -518,15 +417,11 @@ def first_activity(system_data: dict[str, Any]) -> dict[str, Any] | None:
     return activities[0] if activities else None
 
 
-def activity_names(system_data: dict[str, Any]) -> list[str]:
-    return [activity.get("name") for activity in ordered_activities(system_data) if activity.get("name")]
-
-
 def class_levels(actor: dict[str, Any]) -> list[dict[str, Any]]:
     classes = []
     for item in find_items(actor, "class"):
-        levels = to_int(item.get("system", {}).get("levels"))
-        classes.append({"name": item.get("name", "Class"), "levels": levels, "item": item})
+        levels = to_int(_mapping(item.get("system")).get("levels"))
+        classes.append({"name": item.get("name") or "Class", "levels": levels, "item": item})
     return classes
 
 
@@ -535,110 +430,375 @@ def primary_class_slug(actor: dict[str, Any]) -> str | None:
     if not classes:
         return None
     primary = max(classes, key=lambda entry: entry["levels"])
-    identifier = primary["item"].get("system", {}).get("identifier")
+    identifier = _mapping(primary["item"].get("system")).get("identifier")
     name = (identifier or primary["name"]).strip().lower()
     return name or None
 
 
-def class_theme_color(actor: dict[str, Any]) -> str | None:
-    slug = primary_class_slug(actor)
-    return CLASS_THEME_COLORS.get(slug) if slug else None
+def _item_type(item: dict[str, Any]) -> str:
+    return item["system"].get("type", {}).get("value") or ""
 
 
-def is_weapon_proficient(actor: dict[str, Any], weapon: dict[str, Any]) -> bool:
-    weapon_type = weapon.get("system", {}).get("type", {}).get("value", "")
-    profs = actor.get("system", {}).get("traits", {}).get("weaponProf", {}).get("value", [])
-    if weapon.get("name") == "Unarmed Strike":
-        return True
-    if weapon_type.startswith("simple") and "sim" in profs:
-        return True
-    if weapon_type.startswith("martial") and "mar" in profs:
-        return True
-    return False
+def _is_magic(item: dict[str, Any]) -> bool:
+    """Magic bonuses count only on magic items, and only while any required attunement is met."""
+    system = item["system"]
+    return "mgc" in system["properties"] and (system.get("attunement") != "required" or bool(system.get("attuned")))
 
 
-def attack_ability_code(weapon: dict[str, Any]) -> str:
-    activities = weapon.get("system", {}).get("activities", {})
-    for activity in activities.values():
-        attack = activity.get("attack")
-        if attack and attack.get("ability"):
-            return attack["ability"]
-    weapon_type = weapon.get("system", {}).get("type", {}).get("value", "")
-    if weapon_type.endswith("R"):
-        return "dex"
-    return "str"
+# --------------------------------------------------------------------------- #
+# Armor class
+# --------------------------------------------------------------------------- #
+ARMOR_TYPES = frozenset({"light", "medium", "heavy", "natural"})
+
+# dnd5e's AC calculations: formula, then whether it needs armor and a shield
+# (None: either way). The best one that applies wins.
+AC_CALCULATIONS: dict[str, tuple[str, bool | None, bool | None]] = {
+    "natural": ("@attributes.ac.flat", None, None),
+    "armored": ("@attributes.ac.armor + @attributes.ac.clamped.dex", True, None),
+    "unarmored": ("10 + @abilities.dex.mod", False, None),
+    "mage": ("13 + @abilities.dex.mod", False, None),
+    "draconic": ("13 + @abilities.dex.mod", False, None),
+    "unarmoredMonk": ("10 + @abilities.dex.mod + @abilities.wis.mod", False, False),
+    "unarmoredBarb": ("10 + @abilities.dex.mod + @abilities.con.mod", False, None),
+    "unarmoredBard": ("10 + @abilities.dex.mod + @abilities.cha.mod", False, False),
+}
 
 
-def format_damage(weapon: dict[str, Any], ability_bonus: int) -> str:
-    damage = weapon.get("system", {}).get("damage", {}).get("base", {})
-    pieces: list[str] = []
-    if damage.get("custom", {}).get("enabled") and damage.get("custom", {}).get("formula"):
-        pieces.append(str(damage["custom"]["formula"]))
-    elif damage.get("number") and damage.get("denomination"):
-        pieces.append(f"{damage['number']}d{damage['denomination']}")
-
-    bonus = damage.get("bonus", "")
-    add_ability = weapon.get("type") == "weapon"
-    if bonus == "@mod":
-        add_ability = True
-    elif bonus not in (None, ""):
-        pieces.append(str(bonus))
-        add_ability = False
-
-    if add_ability and ability_bonus:
-        pieces.append(str(ability_bonus))
-
-    damage_str = " + ".join(pieces) if pieces else str(max(1, ability_bonus))
-    damage_types = damage.get("types") or []
-    if damage_types:
-        damage_str += f" {'/'.join(pretty_code(damage_type) for damage_type in damage_types)}"
-    return damage_str
+def _armor_value(item: dict[str, Any], ctx: dict[str, int]) -> int:
+    armor = item["system"].get("armor", {})
+    return to_int(armor.get("value")) + (flat_bonus(armor.get("magicalBonus"), ctx) if _is_magic(item) else 0)
 
 
-def derive_armor_class(actor: dict[str, Any], dex_mod: int) -> int:
-    equipped = [
-        item for item in actor.get("items") or []
-        if item.get("type") == "equipment" and _mapping(item.get("system")).get("equipped")
+def _armor_dex(item: dict[str, Any], dex_mod: int) -> int:
+    """Dex that applies in this armor. Heavy armor ignores Dex entirely, penalties included."""
+    if _item_type(item) == "heavy":
+        return 0
+    cap = item["system"].get("armor", {}).get("dex")
+    return dex_mod if cap in (None, "") else min(dex_mod, to_int(cap))
+
+
+def equipped_armor(actor: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(body armor, shields) being worn. Cloaks, rings, and clothes are neither."""
+    worn = [item for item in find_items(actor, "equipment") if item["system"].get("equipped")]
+    armor = [
+        item for item in worn
+        if _item_type(item) in ARMOR_TYPES
+        or (not _item_type(item) and to_int(item["system"].get("armor", {}).get("value")) >= 10)
     ]
-    armor_items = [item for item in equipped if _mapping(_mapping(item.get("system")).get("type")).get("value") != "shield"]
-    shield_bonus = sum(
-        to_int(_mapping(_mapping(item.get("system")).get("armor")).get("value"))
-        for item in equipped
-        if item.get("system", {}).get("type", {}).get("value") == "shield"
+    return armor, [item for item in worn if _item_type(item) == "shield"]
+
+
+def derive_armor_class(actor: dict[str, Any], ctx: dict[str, int]) -> tuple[int, int]:
+    """(armor class, the shield's part of it)."""
+    ac = actor["system"]["attributes"]["ac"]
+    armor, shields = equipped_armor(actor)
+    shield_bonus = max((_armor_value(item, ctx) for item in shields), default=0)
+    if ac.get("override") not in (None, ""):
+        return to_int(ac["override"]), shield_bonus
+
+    dex_mod = ctx["@abilities.dex.mod"]
+    values = {**ctx, "@attributes.ac.flat": to_int(ac.get("flat"))}
+    if armor:
+        best = max(armor, key=lambda item: _armor_value(item, ctx) + _armor_dex(item, dex_mod))
+        values["@attributes.ac.armor"] = _armor_value(best, ctx)
+        values["@attributes.ac.dex"] = values["@attributes.ac.clamped.dex"] = _armor_dex(best, dex_mod)
+
+    candidates = [resolve_formula(entry.get("formula"), values) for entry in ac["formulas"]]
+    for calc in ac["calcs"]:
+        formula, needs_armor, needs_shield = AC_CALCULATIONS.get(calc, ("", None, None))
+        if formula and needs_armor in (None, bool(armor)) and needs_shield in (None, bool(shields)):
+            candidates.append(resolve_formula(formula, values))
+    base = max(candidates, default=0) or 10 + dex_mod
+    total = base + shield_bonus + flat_bonus(ac.get("bonus"), ctx)
+    return max(total, flat_bonus(ac.get("min"), ctx)), shield_bonus
+
+
+# --------------------------------------------------------------------------- #
+# Hit points, hit dice, movement
+# --------------------------------------------------------------------------- #
+def _hit_die(cls: dict[str, Any]) -> int:
+    return to_int(str(cls["system"].get("hd", {}).get("denomination") or "").lower().lstrip("d"))
+
+
+def max_hit_points(actor: dict[str, Any], ctx: dict[str, int]) -> int | None:
+    """Maximum HP, or None when the export does not contain enough to know it.
+
+    Foundry leaves ``hp.max`` empty unless a player typed one in, and works it
+    out from the hit points recorded for each class level.
+    """
+    hp = actor["system"]["attributes"]["hp"]
+    if hp.get("max") not in (None, ""):
+        return to_int(hp["max"])
+    con_mod, total, levels_found = ctx["@abilities.con.mod"], 0, False
+    for cls in find_items(actor, "class"):
+        die = _hit_die(cls)
+        record = next((entry for entry in advancement_records(cls) if entry.get("type") == "HitPoints"), {})
+        for gained in _mapping(record.get("value")).values():
+            rolled = {"max": die, "avg": die // 2 + 1}.get(gained) if isinstance(gained, str) else to_int(gained)
+            if rolled:
+                levels_found = True
+                total += max(rolled + con_mod, 1)
+    if not levels_found:
+        return None
+    bonuses = _mapping(hp.get("bonuses"))
+    return total + flat_bonus(bonuses.get("level"), ctx) * ctx["@details.level"] + flat_bonus(bonuses.get("overall"), ctx)
+
+
+def hit_dice(actor: dict[str, Any]) -> tuple[str, int]:
+    """("1d10 + 9d6", dice spent), across every class."""
+    pools: dict[int, int] = {}
+    spent = 0
+    for cls in find_items(actor, "class"):
+        die = _hit_die(cls)
+        pools[die] = pools.get(die, 0) + to_int(cls["system"].get("levels"))
+        spent += to_int(cls["system"].get("hd", {}).get("spent"))
+    label = " + ".join(f"{count}d{die}" if die else str(count) for die, count in pools.items() if count)
+    return label or "0", spent
+
+
+def movement_speeds(actor: dict[str, Any], ctx: dict[str, int]) -> dict[str, int]:
+    """Speeds by movement type, after bonuses and the penalty for armor that is too heavy."""
+    movement = actor["system"]["attributes"]["movement"]
+    bonus = flat_bonus(movement.get("bonus"), ctx)
+    multiplier = to_number(movement.get("multiplier"), 1)
+    ignores_armor = _mapping(_mapping(actor.get("flags")).get("dnd5e")).get("ignoreArmorSpeedReduction")
+    armor, _shields = equipped_armor(actor)
+    too_heavy = any(to_int(item["system"].get("strength")) > ctx["@abilities.str.value"] for item in armor)
+    reduction = 10 if too_heavy and not ignores_armor else 0
+    speeds = {}
+    for kind in MOVEMENT_TYPES:
+        speed = flat_bonus(movement["speeds"].get(kind), ctx)
+        if speed > 0:
+            speeds[kind] = int(max(0, speed - reduction + bonus) * multiplier)
+    return speeds
+
+
+# --------------------------------------------------------------------------- #
+# Attacks
+# --------------------------------------------------------------------------- #
+def is_weapon_proficient(actor: dict[str, Any], weapon: dict[str, Any]) -> bool:
+    trait = _mapping(actor["system"]["traits"].get("weaponProf"))
+    known = trait.get("value") or []
+    kind = _item_type(weapon)
+    return (
+        weapon["name"] == "Unarmed Strike"
+        or kind == "natural"
+        or (kind.startswith("simple") and "sim" in known)
+        or (kind.startswith("martial") and "mar" in known)
+        or (weapon["system"].get("type", {}).get("baseItem") or None) in known
     )
-    base = 10 + dex_mod
-    if armor_items:
-        best = 0
-        for item in armor_items:
-            armor = item.get("system", {}).get("armor", {})
-            armor_base = to_int(armor.get("value"))
-            dex_cap = armor.get("dex")
-            dex_bonus = dex_mod if dex_cap in (None, "") else min(dex_mod, to_int(dex_cap))
-            best = max(best, armor_base + dex_bonus)
-        base = best
-    return base + shield_bonus
 
 
-def spell_slot_defaults(spells_data: dict[str, Any]) -> list[dict[str, Any]]:
+def _attack_activity(weapon: dict[str, Any]) -> dict[str, Any]:
+    """The weapon's first attack activity (exports from before activities have none)."""
+    return next((entry for entry in ordered_activities(weapon["system"]) if entry.get("type") == "attack" or entry.get("attack")), {})
+
+
+def attack_ability_code(weapon: dict[str, Any], ctx: dict[str, int], spell_ability: str = "") -> str | None:
+    """The ability a weapon attack uses, or None when it uses none."""
+    chosen = _mapping(_attack_activity(weapon).get("attack")).get("ability") or weapon["system"].get("ability")
+    if chosen == "none":
+        return None
+    if chosen == "spellcasting" and spell_ability:
+        return spell_ability
+    if chosen in ABILITY_ORDER:
+        return chosen
+    if "fin" in weapon["system"]["properties"] or _item_type(weapon) == "natural":
+        return max(("str", "dex"), key=lambda code: ctx[f"@abilities.{code}.mod"])
+    return "dex" if _item_type(weapon).endswith("R") else "str"
+
+
+def simplify_damage(formula: str) -> str:
+    """Add up the constants of a damage formula: ``1d8 + 1 + 3`` becomes ``1d8 + 4``."""
+    if re.search(r"[*/()]", formula):
+        return formula.strip()
+    dice, constant = "", 0
+    for sign, term in re.findall(r"([+-]?)\s*([^\s+-]+)", formula):
+        if term.isdigit():
+            constant += -int(term) if sign == "-" else int(term)
+        else:
+            dice += (f" {sign or '+'} " if dice else "-" if sign == "-" else "") + term
+    if not dice:
+        return str(constant)
+    return dice + (f" {'-' if constant < 0 else '+'} {abs(constant)}" if constant else "")
+
+
+def _damage_formula(part: dict[str, Any]) -> str:
+    custom = _mapping(part.get("custom"))
+    if custom.get("enabled"):
+        return str(custom.get("formula") or "")
+    dice = f"{part['number']}d{part['denomination']}" if part.get("number") and part.get("denomination") else ""
+    return " + ".join(piece for piece in (dice, str(part.get("bonus") or "")) if piece)
+
+
+def _damage_types(part: dict[str, Any]) -> str:
+    return "/".join(pretty_code(kind) for kind in part.get("types") or [])
+
+
+def format_damage(weapon: dict[str, Any], ability_mod_value: int, ctx: dict[str, int], bonus: Any = "") -> str:
+    system = weapon["system"]
+    damage = _mapping(system.get("damage"))
+    activity_damage = _mapping(_attack_activity(weapon).get("damage"))
+    parts = [part for part in activity_damage.get("parts") or [] if isinstance(part, dict)]
+    base = _mapping(damage.get("base"))
+    implicit_mod = bool(base)
+    if not base:  # before dnd5e 4: [["1d8 + @mod", "slashing"], ...], with @mod always written out
+        legacy = [part for part in damage.get("parts") or [] if isinstance(part, list) and part]
+        parts = [
+            {"custom": {"enabled": True, "formula": part[0]}, "types": [kind for kind in part[1:2] if kind]}
+            for part in legacy
+        ]
+        base = parts.pop(0) if parts else {}
+    values = {**ctx, "@mod": ability_mod_value}
+
+    rendered = []
+    formula = _damage_formula(base)
+    if formula and activity_damage.get("includeBase") is not False:
+        if implicit_mod and has_dice(formula) and "@mod" not in formula:
+            formula += " + @mod"
+        if _is_magic(weapon):
+            formula += f" + {flat_bonus(system.get('magicalBonus'), ctx)}"
+        if bonus not in (None, "", 0, "0"):
+            formula += f" + {bonus}"
+        rendered.append((formula, _damage_types(base)))
+    rendered += [(_damage_formula(part), _damage_types(part)) for part in parts]
+    pieces = []
+    for text, kinds in rendered:
+        text = simplify_damage(re.sub(r"\+\s*-", "- ", substitute_refs(text, values)))
+        if text and text != "0":
+            pieces.append(f"{text} {kinds}".strip())
+    return " + ".join(pieces) or str(max(1, 1 + ability_mod_value))
+
+
+def weapon_attacks(actor: dict[str, Any], ctx: dict[str, int], spell_ability: str) -> list[dict[str, Any]]:
+    system = actor["system"]
+    bonuses = system["bonuses"]
+    mastered = _mapping(_mapping(system["traits"].get("weaponProf")).get("mastery")).get("value") or []
+    attacks = []
+    for item in find_items(actor, "weapon"):
+        data = item["system"]
+        if not data.get("equipped"):
+            continue
+        ability = attack_ability_code(item, ctx, spell_ability)
+        mod = ctx[f"@abilities.{ability}.mod"] if ability else 0
+        attack = _mapping(_attack_activity(item).get("attack"))
+        ranged = "rwak" if _item_type(item).endswith("R") else "mwak"
+        own_bonus = attack.get("bonus") if attack else data.get("attackBonus")
+        to_hit = flat_bonus(own_bonus, ctx)
+        if not attack.get("flat"):
+            stored = data.get("proficient")
+            multiplier = is_weapon_proficient(actor, item) if stored in (None, "") else to_number(stored)
+            to_hit += mod + int(ctx["@prof"] * multiplier)
+            to_hit += flat_bonus(data.get("magicalBonus"), ctx) if _is_magic(item) else 0
+            to_hit += flat_bonus(bonuses.get("attack"), ctx) + flat_bonus(_mapping(bonuses.get(ranged)).get("attack"), ctx)
+            if ability:
+                to_hit += flat_bonus(_mapping(system["abilities"][ability].get("bonuses")).get("attack"), ctx)
+        mastery = data.get("mastery") if data.get("type", {}).get("baseItem") in mastered else None
+        notes = [f"{pretty_code(mastery)} mastery." if mastery else "", first_sentence(data.get("description", {}).get("value", ""))]
+        attacks.append({
+            "name": item["name"] or "Weapon",
+            "attack_bonus": signed(to_hit),
+            "damage": format_damage(item, mod, ctx, _mapping(bonuses.get(ranged)).get("damage")),
+            "range": format_range(data.get("range", {})),
+            "notes": " ".join(note for note in notes if note),
+        })
+    return attacks
+
+
+# --------------------------------------------------------------------------- #
+# Spellcasting
+# --------------------------------------------------------------------------- #
+SPELL_SLOTS = (
+    (2,), (3,), (4, 2), (4, 3), (4, 3, 2), (4, 3, 3), (4, 3, 3, 1), (4, 3, 3, 2), (4, 3, 3, 3, 1), (4, 3, 3, 3, 2),
+    (4, 3, 3, 3, 2, 1), (4, 3, 3, 3, 2, 1), (4, 3, 3, 3, 2, 1, 1), (4, 3, 3, 3, 2, 1, 1), (4, 3, 3, 3, 2, 1, 1, 1),
+    (4, 3, 3, 3, 2, 1, 1, 1), (4, 3, 3, 3, 2, 1, 1, 1, 1), (4, 3, 3, 3, 3, 1, 1, 1, 1), (4, 3, 3, 3, 3, 2, 1, 1, 1),
+    (4, 3, 3, 3, 3, 2, 2, 1, 1),
+)
+# Warlock level reached -> (slots, slot level)
+PACT_SLOTS = {1: (1, 1), 2: (2, 1), 3: (2, 2), 5: (2, 3), 7: (2, 4), 9: (2, 5), 11: (3, 5), 17: (4, 5)}
+CASTER_DIVISORS = {"full": 1, "half": 2, "artificer": 2, "third": 3}
+
+
+def spellcasting_classes(actor: dict[str, Any]) -> list[dict[str, Any]]:
+    """Classes that cast: progression, ability, level. A casting subclass (Eldritch Knight) supplies its own."""
+    subclasses = {item["system"].get("classIdentifier"): item for item in find_items(actor, "subclass")}
+    casters = []
+    for cls in find_items(actor, "class"):
+        casting = cls["system"].get("spellcasting", {})
+        subclass = subclasses.get(class_identifier(cls))
+        granted = subclass["system"].get("spellcasting", {}) if subclass else {}
+        if granted.get("progression") not in (None, "", "none"):
+            casting = granted
+        if casting.get("progression") not in (None, "", "none"):
+            casters.append({
+                "progression": casting["progression"],
+                "ability": casting.get("ability") or "",
+                "levels": to_int(cls["system"].get("levels")),
+                "legacy": cls["system"].get("source", {}).get("rules") == "2014",
+            })
+    return casters
+
+
+def _caster_level(casters: list[dict[str, Any]]) -> int:
+    casters = [entry for entry in casters if entry["progression"] in CASTER_DIVISORS]
+    total = 0
+    for entry in casters:
+        divisor, levels = CASTER_DIVISORS[entry["progression"]], entry["levels"]
+        # 2024 half casters round up from level 1; in the 2014 rules they start at level 2.
+        rounds_up = entry["progression"] == "artificer" or (divisor == 2 and not entry["legacy"])
+        level = math.ceil(levels / divisor) if rounds_up else levels // divisor
+        if len(casters) == 1 and level:
+            level = math.ceil(levels / divisor)
+        total += level
+    return min(total, 20)
+
+
+def spell_slots(actor: dict[str, Any]) -> list[dict[str, Any]]:
+    """Total slots per level: ``value`` in an export is only what was left when it was made."""
+    stored = actor["system"]["spells"]
+    casters = [entry for entry in spellcasting_classes(actor) if entry["progression"] in (*CASTER_DIVISORS, "pact")]
+    pact_level = min(sum(entry["levels"] for entry in casters if entry["progression"] == "pact"), 20)
+    caster_level = _caster_level(casters)
+    by_level = SPELL_SLOTS[caster_level - 1] if caster_level else ()
+
+    def total(key: str, computed: int) -> int:
+        slot = _mapping(stored.get(key))
+        if slot.get("override") not in (None, ""):
+            return max(to_int(slot["override"]), 0)
+        if casters:
+            return computed
+        # No class progression to work from (Fight Club imports, trimmed exports).
+        return to_int(slot.get("max")) or to_int(slot.get("value"))
+
     slots = []
     for level in range(1, 10):
-        key = f"spell{level}"
-        value = _mapping(spells_data.get(key)).get("value", 0)
-        if value:
-            slots.append({"label": f"Level {level}", "value": int(value)})
-    pact = _mapping(spells_data.get("pact")).get("value", 0)
-    if pact:
-        slots.append({"label": "Pact", "value": int(pact)})
+        count = total(f"spell{level}", by_level[level - 1] if level <= len(by_level) else 0)
+        if count:
+            slots.append({"key": f"l{level}", "label": f"Level {level}", "value": count})
+    pact_count, pact_slot = PACT_SLOTS[max(key for key in PACT_SLOTS if key <= pact_level)] if pact_level else (0, 0)
+    count = total("pact", pact_count)
+    if count:
+        slots.append({"key": "pact", "label": f"Pact (level {pact_slot})" if pact_slot else "Pact", "value": count})
     return slots
 
 
-def aggregate_spells(actor: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[int, list[str]]]:
+def spellcasting_ability(actor: dict[str, Any], ctx: dict[str, int]) -> str:
+    chosen = actor["system"]["attributes"].get("spellcasting")
+    if chosen in ABILITY_ORDER:
+        return chosen
+    options = [entry["ability"] for entry in spellcasting_classes(actor)]
+    options += [cls["system"].get("spellcasting", {}).get("ability") for cls in find_items(actor, "class")]
+    options = [code for code in options if code in ABILITY_ORDER]
+    return max(options, key=lambda code: ctx[f"@abilities.{code}.mod"]) if options else ""
+
+
+def aggregate_spells(actor: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
     grouped: dict[tuple[int, str], list[dict[str, Any]]] = defaultdict(list)
     for spell in find_items(actor, "spell"):
         grouped[(to_int(spell.get("system", {}).get("level")), spell.get("name", "").casefold())].append(spell)
 
     active_spells: list[dict[str, Any]] = []
-    spell_library: dict[int, list[str]] = defaultdict(list)
+    spell_library: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
     for (level, _), group in sorted(grouped.items(), key=lambda pair: (pair[0][0], pair[1][0].get("name", ""))):
         first = group[0]
@@ -667,9 +827,13 @@ def aggregate_spells(actor: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[
             badges.append("Prepared")
         if "innate" in methods:
             badges.append("Innate")
+        if "atwill" in methods:
+            badges.append("At Will")
+        if "ritual" in methods:
+            badges.append("Ritual only")
         badges.extend(recovery_badges)
 
-        is_active = level == 0 or "innate" in methods or 1 in prepared_values or 2 in prepared_values
+        is_active = level == 0 or bool(methods & {"innate", "atwill", "ritual"}) or bool(prepared_values & {1, 2})
         entry = {
             "name": first.get("name", "Spell"),
             "level": level,
@@ -688,7 +852,7 @@ def aggregate_spells(actor: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[
         if is_active:
             active_spells.append(entry)
         else:
-            spell_library[level].append(first.get("name", "Spell"))
+            spell_library[level].append(entry)
 
     return active_spells, spell_library
 
@@ -763,7 +927,7 @@ def collect_features(
         uses_data = sys_data.get("uses", {}) or {}
         entry = {
             "name": item.get("name", "Feature"),
-            "identifier": sys_data.get("identifier", ""),
+            "identifier": sys_data.get("identifier") or "",
             "uses": uses_data,
             "uses_max": resolve_formula(uses_data.get("max"), ctx),
             "requirements": sys_data.get("requirements", ""),
@@ -773,7 +937,6 @@ def collect_features(
             "activation": format_activation(activity.get("activation", {})) if activity else "",
             "range": format_range(activity.get("range", {})) if activity else "",
             "duration": format_duration(activity.get("duration", {})) if activity else "",
-            "activity_names": activity_names(sys_data),
             "source_label": source_label(sys_data.get("source", {})),
         }
         if feature_type == "race":
@@ -787,43 +950,86 @@ def collect_features(
     return groups
 
 
-def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
-    system = _mapping(actor.get("system"))
-    details = _mapping(system.get("details"))
-    abilities = _mapping(system.get("abilities"))
-    skills = _mapping(system.get("skills"))
-    tools = _mapping(system.get("tools"))
-    traits = _mapping(system.get("traits"))
-    class_info = class_levels(actor)
-    total_level = sum(entry["levels"] for entry in class_info)
-    prof_bonus = proficiency_bonus(total_level)
-    spell_ability_code = _mapping(system.get("attributes")).get("spellcasting") or (_mapping(_mapping(class_info[0]["item"]).get("system")).get("spellcasting", {}).get("ability") if class_info else "")
+def _trait_labels(trait: Any, labels: dict[str, str]) -> list[str]:
+    """Readable entries of a trait: its codes plus the free-text ``custom`` field."""
+    trait = _mapping(trait)
+    codes = [str(code).rsplit(":", 1)[-1] for code in trait.get("value") or []]
+    custom = [part.strip() for part in str(trait.get("custom") or "").split(";")]
+    return [labels.get(code, pretty_code(code)) for code in codes] + [part for part in custom if part]
 
-    race_item = next(iter(find_items(actor, "race")), None)
-    background_item = next(iter(find_items(actor, "background")), None)
-    subclass_item = next(iter(find_items(actor, "subclass")), None)
-    class_item = class_info[0]["item"] if class_info else None
-    all_items = actor.get("items") or []
-    armor_items = [item for item in all_items if item.get("type") in {"equipment", "weapon", "loot", "tool", "container"}]
-    equipped_shields = [
-        item for item in all_items
-        if item.get("type") == "equipment"
-        and _mapping(item.get("system")).get("equipped")
-        and _mapping(_mapping(item.get("system")).get("type")).get("value") == "shield"
-    ]
+
+def _detail_name(actor: dict[str, Any], item_type: str, item: dict[str, Any] | None) -> str:
+    """Species or background name; before dnd5e 3 these were text fields, not items."""
+    if item:
+        return item["name"]
+    stored = actor["system"]["details"].get(item_type)
+    return stored if isinstance(stored, str) else ""
+
+
+INVENTORY_TYPES = frozenset({"equipment", "weapon", "consumable", "loot", "tool", "container", "backpack"})
+
+
+def _inventory(actor: dict[str, Any]) -> list[dict[str, Any]]:
+    containers = {item.get("_id"): item["name"] for item in actor["items"] if item.get("type") in ("container", "backpack")}
+    rows = []
+    for item in actor["items"]:
+        if item.get("type") not in INVENTORY_TYPES:
+            continue
+        data = item["system"]
+        quantity = to_int(data.get("quantity"), 1)
+        attunement = ""
+        if data.get("attuned"):
+            attunement = "attuned"
+        elif data.get("attunement") == "required":
+            attunement = "needs attunement"
+        rows.append({
+            "name": item["name"] or "Item",
+            "quantity": quantity,
+            "container": containers.get(data.get("container"), ""),
+            "weight": to_number(_mapping(data.get("weight")).get("value")) * quantity,
+            "attunement": attunement,
+        })
+    return rows
+
+
+def _storage_suffix(actor: dict[str, Any]) -> str:
+    """Short id of the exported character, or "" when the file carries none."""
+    source = _mapping(_mapping(actor.get("_stats")).get("exportSource"))
+    identity = source.get("uuid") or actor.get("_id")
+    return f"-{hashlib.sha256(str(identity).encode()).hexdigest()[:8]}" if identity else ""
+
+
+def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
+    """Everything the sheet shows, derived from a raw actor export."""
+    actor, notices = prepare_actor(actor)
+    system = actor["system"]
+    abilities, attributes, traits, details = (system[key] for key in ("abilities", "attributes", "traits", "details"))
+    bonuses = system["bonuses"]
+    flags = _mapping(_mapping(actor.get("flags")).get("dnd5e"))
+    ctx = build_formula_context(actor)
+    if actor.get("type") in ("npc", "vehicle", "group"):
+        notices.insert(0, f"This is a {actor['type']} export. The sheet is made for player characters, so its values may be wrong.")
+
+    class_info = class_levels(actor)
+    total_level, prof_bonus = ctx["@details.level"], ctx["@prof"]
+    race_item, background_item, subclass_item = (
+        next(iter(find_items(actor, kind)), None) for kind in ("race", "background", "subclass")
+    )
+    global_checks = _mapping(bonuses.get("abilities"))
+
+    def ability_bonus(code: str, kind: str) -> int:
+        return flat_bonus(_mapping(_mapping(abilities.get(code)).get("bonuses")).get(kind), ctx)
+
     ability_rows = []
     saving_throw_rows = []
-
     for code in ABILITY_ORDER:
-        ability = _mapping(abilities.get(code))
-        score = to_int(ability.get("value"))
-        mod = ability_mod(score)
-        save_prof = to_number(ability.get("proficient"))
-        save_bonus = mod + int(prof_bonus * save_prof) + to_int(_mapping(ability.get("bonuses")).get("save"))
+        mod = ctx[f"@abilities.{code}.mod"]
+        save_prof = 1.0 if flags.get("diamondSoul") else to_number(abilities[code].get("proficient"))
+        save_bonus = mod + int(prof_bonus * save_prof) + ability_bonus(code, "save") + flat_bonus(global_checks.get("save"), ctx)
         ability_rows.append({
             "code": code.upper(),
             "label": ABILITY_LABELS[code],
-            "score": score,
+            "score": ctx[f"@abilities.{code}.value"],
             "mod": signed(mod),
         })
         saving_throw_rows.append({
@@ -835,153 +1041,149 @@ def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
     skill_rows = []
     passive_scores = {}
     for code, label, default_ability in SKILLS:
-        skill = _mapping(skills.get(code))
-        ability_code = skill.get("ability") or default_ability
-        mod = ability_mod(to_int(_mapping(abilities.get(ability_code)).get("value")))
-        multiplier = to_number(skill.get("value"))
-        bonus = mod + int(prof_bonus * multiplier) + to_int(_mapping(skill.get("bonuses")).get("check"))
-        passive = 10 + bonus + to_int(_mapping(skill.get("bonuses")).get("passive"))
+        skill = _mapping(system["skills"].get(code))
+        ability_code = skill.get("ability") if skill.get("ability") in ABILITY_ORDER else default_ability
+        proficiency = to_number(skill.get("value"))
+        prof_part = int(prof_bonus * proficiency)
+        if proficiency < 1:
+            if flags.get("remarkableAthlete") and ability_code in ("str", "dex", "con"):
+                prof_part = math.ceil(prof_bonus / 2)
+            elif flags.get("jackOfAllTrades"):
+                prof_part = prof_bonus // 2
+        own = _mapping(skill.get("bonuses"))
+        bonus = (
+            ctx[f"@abilities.{ability_code}.mod"] + prof_part + flat_bonus(own.get("check"), ctx)
+            + ability_bonus(ability_code, "check")
+            + flat_bonus(global_checks.get("check"), ctx) + flat_bonus(global_checks.get("skill"), ctx)
+        )
         skill_rows.append({
             "label": label,
             "ability": ability_code.upper(),
             "bonus": signed(bonus),
-            "proficient": multiplier > 0,
+            "proficient": proficiency > 0,
         })
         if code in {"prc", "ins", "inv"}:
-            passive_scores[code] = passive
+            observant = 5 if flags.get("observantFeat") and code in {"prc", "inv"} else 0
+            passive_scores[code] = 10 + bonus + flat_bonus(own.get("passive"), ctx) + observant
 
     tool_rows = []
-    for label, tool in sorted(tools.items()):
-        ability_code = tool.get("ability") or "int"
-        mod = ability_mod(to_int(abilities.get(ability_code, {}).get("value")))
-        multiplier = to_number(tool.get("value"))
-        bonus = mod + int(prof_bonus * multiplier) + to_int(tool.get("bonuses", {}).get("check"))
+    for code, tool in system["tools"].items():
+        ability_code = tool.get("ability") if tool.get("ability") in ABILITY_ORDER else "int"
+        bonus = (
+            ctx[f"@abilities.{ability_code}.mod"] + int(prof_bonus * to_number(tool.get("value")))
+            + flat_bonus(_mapping(tool.get("bonuses")).get("check"), ctx)
+        )
         tool_rows.append({
-            "label": pretty_code(label),
+            "label": TOOL_LABELS.get(code, pretty_code(code)),
             "ability": ability_code.upper(),
             "bonus": signed(bonus),
         })
+    tool_rows.sort(key=lambda row: row["label"])
 
-    attacks = []
-    for item in actor.get("items") or []:
-        if item.get("type") != "weapon" or not _mapping(item.get("system")).get("equipped"):
-            continue
-        ability_code = attack_ability_code(item)
-        ability_bonus = ability_mod(to_int(_mapping(abilities.get(ability_code)).get("value")))
-        attack_bonus = ability_bonus + (prof_bonus if is_weapon_proficient(actor, item) else 0)
-        attacks.append({
-            "name": item.get("name", "Weapon"),
-            "attack_bonus": signed(attack_bonus),
-            "damage": format_damage(item, ability_bonus),
-            "range": format_range(item.get("system", {}).get("range", {})),
-            "notes": first_sentence(item.get("system", {}).get("description", {}).get("value", "")),
-        })
-
+    spell_ability = spellcasting_ability(actor, ctx)
+    spell_mod = ctx[f"@abilities.{spell_ability}.mod"] if spell_ability else 0
+    spell_dc = spell_attack = None
+    if spell_ability:
+        spell_dc = 8 + prof_bonus + spell_mod + flat_bonus(_mapping(bonuses.get("spell")).get("dc"), ctx)
+        spell_attack = (
+            prof_bonus + spell_mod + ability_bonus(spell_ability, "attack") + flat_bonus(bonuses.get("attack"), ctx)
+            + flat_bonus(_mapping(bonuses.get("rsak")).get("attack"), ctx)
+        )
     active_spells, spell_library = aggregate_spells(actor)
-    feature_groups = collect_features(actor)
-    slot_defaults = spell_slot_defaults(_mapping(system.get("spells")))
+    slots = spell_slots(actor)
 
-    spell_ability_mod = ability_mod(to_int(_mapping(abilities.get(spell_ability_code)).get("value"))) if spell_ability_code else 0
-    spell_dc = 8 + prof_bonus + spell_ability_mod if spell_ability_code else None
-    spell_attack = prof_bonus + spell_ability_mod if spell_ability_code else None
-    dex_mod = ability_mod(to_int(_mapping(abilities.get("dex")).get("value")))
-    init_bonus = dex_mod + to_int(_mapping(_mapping(system.get("attributes")).get("init")).get("bonus"))
-    race_movement = race_item.get("system", {}).get("movement", {}).get("walk") if race_item else None
-    senses = race_item.get("system", {}).get("senses", {}).get("ranges", {}) if race_item else {}
-    hp = _mapping(_mapping(system.get("attributes")).get("hp"))
-    armor_class = derive_armor_class(actor, dex_mod)
-    shield_bonus = sum(to_int(item.get("system", {}).get("armor", {}).get("value")) for item in equipped_shields)
-    spellcast_label = ABILITY_LABELS.get(spell_ability_code, spell_ability_code.upper()) if spell_ability_code else "None"
-    size_code = traits.get("size", "")
-    size_label = {"tiny": "Tiny", "sm": "Small", "med": "Medium", "lg": "Large", "huge": "Huge", "grg": "Gargantuan"}.get(size_code, pretty_code(size_code) if size_code else "")
-    hit_die_size = class_item.get("system", {}).get("hd", {}).get("denomination") if class_item else None
-    hit_dice_spent = to_int(class_item.get("system", {}).get("hd", {}).get("spent")) if class_item else 0
+    init_ability = attributes["init"].get("ability")
+    init_ability = init_ability if init_ability in ABILITY_ORDER else "dex"
+    initiative = (
+        ctx[f"@abilities.{init_ability}.mod"] + flat_bonus(attributes["init"].get("bonus"), ctx)
+        + ability_bonus(init_ability, "check") + flat_bonus(global_checks.get("check"), ctx)
+    )
+    if flags.get("initiativeAlert"):
+        legacy = any(cls["system"].get("source", {}).get("rules") == "2014" for cls in find_items(actor, "class"))
+        initiative += 5 if legacy else prof_bonus
 
-    inventory = []
-    containers = {item.get("_id"): item.get("name") for item in actor.get("items") or [] if item.get("type") == "container"}
-    for item in armor_items:
-        system_data = item.get("system", {})
-        quantity = to_int(system_data.get("quantity"), 1)
-        entry = {
-            "name": item.get("name", "Item"),
-            "quantity": quantity,
-            "container": containers.get(system_data.get("container"), ""),
-            "weight": to_number(system_data.get("weight", {}).get("value")) * quantity,
-        }
-        inventory.append(entry)
+    speeds = movement_speeds(actor, ctx)
+    units = attributes["movement"].get("units") or "ft"
+    if "walk" not in speeds:
+        speeds["walk"] = 30
+        notices.append("Walking speed is not in this export, so the sheet assumes 30 ft.")
+    senses = {kind: to_int(attributes["senses"]["ranges"].get(kind)) for kind in SENSE_TYPES}
 
-    proficiencies = []
-    proficiencies.extend(ARMOR_PROF_LABELS.get(code, pretty_code(code)) for code in traits.get("armorProf", {}).get("value", []))
-    proficiencies.extend(WEAPON_PROF_LABELS.get(code, pretty_code(code)) for code in traits.get("weaponProf", {}).get("value", []))
-
-    spell_reference_count = len(active_spells)
-    feature_reference_count = sum(len(entries) for entries in feature_groups.values())
-    has_any_slots = any(to_int(slot.get("value")) > 0 for slot in slot_defaults)
-    is_spellcaster = bool(spell_ability_code) or bool(active_spells) or has_any_slots
+    hp = attributes["hp"]
+    hp_max = max_hit_points(actor, ctx)
+    if hp_max is None:
+        hp_max = to_int(hp.get("value"))
+        notices.append("Maximum hit points are not in this export, so the sheet shows the current value.")
+    armor_class, shield_bonus = derive_armor_class(actor, ctx)
+    hit_dice_label, hit_dice_spent = hit_dice(actor)
+    size_code = str(traits.get("size") or "")
+    size_label = {"sm": "Small", "med": "Medium", "lg": "Large", "grg": "Gargantuan"}.get(size_code, pretty_code(size_code))
+    feature_groups = collect_features(actor, ctx)
+    species = _detail_name(actor, "race", race_item)
 
     return {
-        "name": actor.get("name", "Character"),
-        "species": re.sub(r"\s*;\s*", " / ", race_item.get("name", "")) if race_item else "",
-        "background": background_item.get("name", "") if background_item else "",
+        "name": actor.get("name") or "Character",
+        "storage_suffix": _storage_suffix(actor),
+        "notices": notices,
+        "species": re.sub(r"\s*;\s*", " / ", species),
+        "background": _detail_name(actor, "background", background_item),
         "class_line": ", ".join(f"{entry['name']} {entry['levels']}" for entry in class_info),
         "class_slug": primary_class_slug(actor),
-        "class_color": class_theme_color(actor),
-        "subclass": subclass_item.get("name", "") if subclass_item else "",
+        "subclass": " / ".join(item["name"] for item in find_items(actor, "subclass")) if subclass_item else "",
         "level": total_level,
-        "xp": details.get("xp", {}).get("value"),
+        "xp": _mapping(details.get("xp")).get("value"),
         "ability_rows": ability_rows,
         "saving_throw_rows": saving_throw_rows,
         "skill_rows": skill_rows,
         "tool_rows": tool_rows,
-        "attacks": attacks,
+        "attacks": weapon_attacks(actor, ctx, spell_ability),
         "active_spells": active_spells,
-        "spell_library": {level: sorted(names) for level, names in spell_library.items()},
+        "spell_library": {level: sorted(entry["name"] for entry in entries) for level, entries in spell_library.items()},
+        "library_spells": [entry for level in sorted(spell_library) for entry in spell_library[level]],
         "feature_groups": feature_groups,
-        "slot_defaults": slot_defaults,
-        "currency": format_currency(_mapping(system.get("currency"))),
-        "inventory": inventory,
-        "inventory_weight": total_weight(armor_items),
-        "languages": [LANGUAGE_LABELS.get(code, pretty_code(code)) for code in _mapping(traits.get("languages")).get("value") or []],
-        "proficiencies": proficiencies,
-        "passive_perception": passive_scores.get("prc", 10),
-        "passive_insight": passive_scores.get("ins", 10),
-        "passive_investigation": passive_scores.get("inv", 10),
-        "hp_value": hp.get("value", 0),
-        "temp_hp": hp.get("temp") or 0,
-        "hp_max": hp.get("max") or hp.get("value") or 0,
+        "slot_defaults": slots,
+        "inventory": _inventory(actor),
+        "languages": _trait_labels(traits.get("languages"), LANGUAGE_LABELS),
+        "armor_training": [code for code in ARMOR_PROF_LABELS if code in (_mapping(traits.get("armorProf")).get("value") or [])],
+        "weapon_proficiencies": _trait_labels(traits.get("weaponProf"), WEAPON_PROF_LABELS | WEAPON_LABELS),
+        "weapon_masteries": _trait_labels(_mapping(traits.get("weaponProf")).get("mastery"), WEAPON_LABELS),
+        "defenses": [
+            (label, entries) for key, label in DEFENSE_LABELS.items() if (entries := _trait_labels(traits.get(key), {}))
+        ],
+        "passive_perception": passive_scores["prc"],
+        "passive_insight": passive_scores["ins"],
+        "passive_investigation": passive_scores["inv"],
+        "hp_value": to_int(hp.get("value")),
+        "temp_hp": to_int(hp.get("temp")),
+        "hp_max": hp_max,
         "ac": armor_class,
         "shield_bonus": shield_bonus,
-        "initiative": init_bonus,
-        "speed": race_movement or 30,
-        "darkvision": senses.get("darkvision"),
+        "initiative": initiative,
+        "speed": speeds["walk"],
+        "speed_units": units,
+        "other_speeds": {kind: value for kind, value in speeds.items() if kind != "walk" and value},
+        "senses": {kind: value for kind, value in senses.items() if value},
         "size": size_label,
         "prof_bonus": prof_bonus,
-        "spell_ability": spellcast_label,
-        "spell_mod": spell_ability_mod,
+        "spell_ability": ABILITY_LABELS.get(spell_ability, "None"),
+        "spell_mod": spell_mod,
         "spell_dc": spell_dc,
         "spell_attack": spell_attack,
-        "is_spellcaster": is_spellcaster,
-        "inspiration": bool(_mapping(system.get("attributes")).get("inspiration")),
+        "is_spellcaster": bool(spell_ability or active_spells or spell_library or slots),
+        "inspiration": bool(attributes.get("inspiration")),
         "hit_dice_spent": hit_dice_spent,
-        "hit_dice_total": total_level,
-        "hit_die_size": hit_die_size,
-        "currency_counts": coin_counts(_mapping(system.get("currency"))),
+        "hit_dice_label": hit_dice_label,
+        "currency_counts": coin_counts(system["currency"]),
         "reference_counts": {
-            "spells": spell_reference_count,
-            "features": feature_reference_count,
-        },
-        "top_references": {
-            "class": {"name": class_item.get("name", "") if class_item else "", "source": source_label(class_item.get("system", {}).get("source", {})) if class_item else ""},
-            "subclass": {"name": subclass_item.get("name", "") if subclass_item else "", "source": source_label(subclass_item.get("system", {}).get("source", {})) if subclass_item else ""},
-            "background": {"name": background_item.get("name", "") if background_item else "", "source": source_label(background_item.get("system", {}).get("source", {})) if background_item else ""},
-            "species": {"name": race_item.get("name", "") if race_item else "", "source": source_label(race_item.get("system", {}).get("source", {})) if race_item else ""},
+            "spells": len(active_spells),
+            "features": sum(len(entries) for entries in feature_groups.values()),
         },
         "notes": {
-            "traits": compact_text(details.get("trait", "")),
-            "ideal": compact_text(details.get("ideal", "")),
-            "bond": compact_text(details.get("bond", "")),
-            "flaw": compact_text(details.get("flaw", "")),
-            "appearance": compact_text(details.get("appearance", "")),
-            "biography": compact_text(details.get("biography", {}).get("value", "")),
+            "traits": compact_text(details.get("trait") or ""),
+            "ideal": compact_text(details.get("ideal") or ""),
+            "bond": compact_text(details.get("bond") or ""),
+            "flaw": compact_text(details.get("flaw") or ""),
+            "appearance": compact_text(details.get("appearance") or ""),
+            "biography": compact_text(_mapping(details.get("biography")).get("value") or ""),
         },
     }

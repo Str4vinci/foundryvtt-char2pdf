@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 from typing import Any
 
 import emblems
-from dnd5e_rules import is_pool_resource, is_spendable_resource, signed, to_int
+from dnd5e_formulas import slugify, to_int
+from dnd5e_rules import (
+    ARMOR_PROF_LABELS,
+    is_pool_resource,
+    is_spendable_resource,
+    signed,
+)
 from themes import (
     THEMES,
     _sheet_palette_css,
@@ -54,7 +61,13 @@ def render_v2_field(
 ) -> str:
     print_attr = "" if print_value is None else f' data-print-value="{esc(print_value)}"'
     if multiline:
-        return f'<textarea class="v2-field {esc(class_name)}" data-persist="{esc(key)}"{print_attr}>{esc(value)}</textarea>'
+        # A textarea is one unbreakable box in print, so long text would jump to a
+        # new page or be cut mid-line. The twin is what gets printed; the sheet
+        # script keeps it in step with edits.
+        return (
+            f'<textarea class="v2-field {esc(class_name)}" data-persist="{esc(key)}"{print_attr}>{esc(value)}</textarea>'
+            f'<div class="print-text {esc(class_name)}" data-print-for="{esc(key)}" aria-hidden="true">{esc(value)}</div>'
+        )
     if numeric:
         return (
             f'<input class="v2-field {esc(class_name)}" type="text" inputmode="numeric" '
@@ -64,20 +77,29 @@ def render_v2_field(
     return f'<input class="v2-field {esc(class_name)}" type="text" data-persist="{esc(key)}" value="{esc(value)}"{print_attr}>'
 
 
-def render_v2_list(
-    entries: list[dict[str, Any]],
-    max_items: int = 10,
-    sheet_id: str = "",
-    group_key: str = "",
-) -> str:
+def assign_tracker_keys(groups: dict[str, list[dict[str, Any]]], sheet_id: str) -> None:
+    """Give every feature a storage key built from its identity, not its position.
+
+    Positions shift when a level-up adds a feature, which would move spent uses
+    onto whatever took the old place.
+    """
+    seen: dict[str, int] = {}
+    for group, entries in groups.items():
+        for entry in entries:
+            base = f"{sheet_id}-feature-{slugify(group)}-{slugify(entry.get('identifier') or entry['name'])}"
+            seen[base] = seen.get(base, 0) + 1
+            entry["tracker_key"] = base if seen[base] == 1 else f"{base}-{seen[base]}"
+
+
+def render_v2_list(entries: list[dict[str, Any]]) -> str:
     if not entries:
         return ""
     rows = []
-    for idx, entry in enumerate(entries[:max_items]):
+    for entry in entries:
         suffix_html = ""
         if is_spendable_resource(entry):
             count = to_int(entry.get("uses_max"))
-            key_prefix = f"{sheet_id}-feature-{group_key}-{idx}"
+            key_prefix = entry["tracker_key"]
             if is_pool_resource(entry):
                 pool_key = esc(f"{key_prefix}-pool")
                 suffix_html = (
@@ -108,9 +130,9 @@ def render_attack_damage_cell(damage: str) -> str:
     )
 
 
-def render_v2_attack_rows(attacks: list[dict[str, Any]], max_rows: int = 5) -> str:
+def render_v2_attack_rows(attacks: list[dict[str, Any]], min_rows: int = 0) -> str:
     rows = []
-    for attack in attacks[:max_rows]:
+    for attack in attacks:
         rows.append(
             f'''
             <tr>
@@ -121,17 +143,18 @@ def render_v2_attack_rows(attacks: list[dict[str, Any]], max_rows: int = 5) -> s
             </tr>
             '''
         )
-    while len(rows) < max_rows:
+    while len(rows) < min_rows:
         rows.append('<tr><td>&nbsp;</td><td></td><td></td><td></td></tr>')
     return "".join(rows)
 
 
 def render_v2_spell_rows(spells: list[dict[str, Any]]) -> str:
-    row_cap = 27 if len(spells) >= 12 else max(len(spells) + 3, 10)
+    # A few blank rows for spells learned later, unless the list is long already.
+    row_count = len(spells) if len(spells) >= 24 else max(len(spells) + 3, 10)
     rows = []
-    for spell in spells[:row_cap]:
+    for spell in spells:
         props = spell.get("components", "")
-        note_badges = [badge for badge in spell["badges"] if badge in {"Always", "Prepared", "Innate"}]
+        note_badges = [badge for badge in spell["badges"] if badge in {"Always", "Prepared", "Innate", "At Will", "Ritual only"}]
         note_text = ", ".join(note_badges) or spell["school"]
         flag_specs = [
             ("Concentration", "Concentration" in props),
@@ -149,13 +172,13 @@ def render_v2_spell_rows(spells: list[dict[str, Any]]) -> str:
               <td>{render_reference_anchor(spell["name"])}</td>
               <td>{esc(spell["activation"])}</td>
               <td>{esc(spell["range"])}</td>
-              <td class="spell-flags-cell">{flag_html}</td>
+              <td><div class="spell-flags">{flag_html}</div></td>
               <td>{esc(note_text)}</td>
             </tr>
             '''
         )
-    while len(rows) < row_cap:
-        rows.append('<tr><td>&nbsp;</td><td></td><td></td><td></td><td class="spell-flags-cell"></td><td></td></tr>')
+    while len(rows) < row_count:
+        rows.append('<tr><td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td></tr>')
     return "".join(rows)
 
 
@@ -165,7 +188,144 @@ PAPER_PROFILES = {
 }
 
 
-def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str = "ledger", palette: str | None = None) -> str:
+def render_spell_library(library: dict[int, list[str]]) -> str:
+    """Known or spellbook spells that are not prepared, one line per level."""
+    if not library:
+        return ""
+    lines = "".join(
+        f'<div class="dnd-layout-note-line"><strong>Level {level}:</strong> {esc(", ".join(names))}</div>'
+        for level, names in sorted(library.items())
+    )
+    return f'''
+          <div class="dnd-layout-spell-library">
+            <div class="dnd-layout-subtitle">Not Prepared</div>
+            {lines}
+          </div>'''
+
+
+GROUP_TITLES = {"Class Features": "Class Features", "Ancestry": "Species Traits", "Feats": "Feats"}
+
+
+def _description_entry(name: str, detail: str, text: str) -> str:
+    detail_html = f'<div class="dnd-layout-description-detail">{esc(detail)}</div>' if detail else ""
+    return (
+        f'<article class="dnd-layout-description"><h4>{esc(name)}</h4>{detail_html}<p>{esc(text)}</p></article>'
+    )
+
+
+def render_descriptions_page(data: dict[str, Any], emblem: str) -> str:
+    """Optional rules text for features and spells (``--descriptions``)."""
+    sections = []
+    for title, entries in data["feature_groups"].items():
+        body = "".join(
+            _description_entry(entry["name"], "", entry["summary"]) for entry in entries if entry.get("summary")
+        )
+        if body:
+            sections.append((GROUP_TITLES.get(title, title), body))
+    spells = data["active_spells"] + data["library_spells"]
+    body = "".join(
+        _description_entry(
+            spell["name"],
+            " · ".join(part for part in (
+                f"Level {spell['level']}" if spell["level"] else "Cantrip",
+                spell["school"], spell["activation"], spell["range"], spell["duration"], spell["components"],
+            ) if part),
+            spell["summary"],
+        )
+        for spell in sorted(spells, key=lambda spell: (spell["level"], spell["name"])) if spell.get("summary")
+    )
+    if body:
+        sections.append(("Spells", body))
+    if not sections:
+        return ""
+    panels = "".join(
+        f'''
+        <section class="dnd-layout-panel dnd-layout-breakable-panel">
+          <div class="dnd-layout-section-title">{esc(title)}</div>
+          <div class="dnd-layout-description-list">{body}</div>
+        </section>'''
+        for title, body in sections
+    )
+    return f'''
+      <section class="dnd-layout-page dnd-layout-extra-page">
+        <div class="dnd-layout-page-head">
+          <div><div class="dnd-layout-page-title">Descriptions</div></div>
+          {emblem}
+        </div>
+        <div class="dnd-layout-extra-panels">{panels}</div>
+      </section>'''
+
+
+# Most entries each list shows on page one, and how few it may shrink to when
+# the page is full. The rest moves to a "Continued" page: nothing is left out.
+PAGE_ONE_LIMITS = {"attacks": (5, 3), "Feats": (10, 5), "Ancestry": (10, 5), "Class Features": (12, 6)}
+# Printed height next to the ability scores, in mm.
+PAGE_ONE_HEIGHT = {"a4": 192, "letter": 174}
+
+
+def page_one_limits(data: dict[str, Any], training_lines: list[str], paper: str) -> dict[str, int]:
+    """How many entries of each list fit on the first printed page."""
+    counts = {"attacks": len(data["attacks"])}
+    counts |= {group: len(data["feature_groups"].get(group, [])) for group in PAGE_ONE_LIMITS if group != "attacks"}
+    shown = {key: min(counts[key], most) for key, (most, _least) in PAGE_ONE_LIMITS.items()}
+
+    def height() -> float:
+        notes = [len(attack["notes"]) for attack in data["attacks"][:shown["attacks"]]]
+        attacks = sum(2.4 + 3.1 * max(1, math.ceil(length / 22)) for length in notes) + 5.5 * max(0, 3 - len(notes))
+        features = 4.3 * (math.ceil(shown["Class Features"] / 2) + max(shown["Feats"], shown["Ancestry"], 1))
+        training = 4.6 * sum(math.ceil(len(line) / 56) for line in training_lines)
+        return 12 + attacks + 28 + features + 34 + training + 10  # panel frames, tokens, coins, gaps
+
+    for key, (_most, least) in PAGE_ONE_LIMITS.items():
+        while shown[key] > least and height() > PAGE_ONE_HEIGHT[paper]:
+            shown[key] -= 1
+    return shown
+
+
+def render_continued_page(data: dict[str, Any], limits: dict[str, int], emblem: str) -> str:
+    """Attacks and features that did not fit on page one."""
+    panels = []
+    attacks = data["attacks"][limits["attacks"]:]
+    if attacks:
+        panels.append(("Weapons & Damage Cantrips", "",
+                       f'<table class="dnd-layout-table dnd-layout-attack-table"><tbody>{render_v2_attack_rows(attacks)}</tbody></table>'))
+    for group, title in GROUP_TITLES.items():
+        rest = data["feature_groups"].get(group, [])[limits[group]:]
+        if rest:
+            panels.append((title, " dnd-layout-tall-panel", render_v2_list(rest)))
+    if not panels:
+        return ""
+    body = "".join(
+        f'''
+        <section class="dnd-layout-panel dnd-layout-breakable-panel{extra}">
+          <div class="dnd-layout-section-title">{esc(title)}</div>
+          {content}
+        </section>'''
+        for title, extra, content in panels
+    )
+    return f'''
+      <section class="dnd-layout-page dnd-layout-extra-page">
+        <div class="dnd-layout-page-head">
+          <div><div class="dnd-layout-page-title">Attacks & Features, Continued</div></div>
+          {emblem}
+        </div>
+        <div class="dnd-layout-extra-panels">{body}</div>
+      </section>'''
+
+
+def render_notices(notices: list[str]) -> str:
+    """On-screen list of what the export did not contain or the sheet could not work out."""
+    if not notices:
+        return ""
+    items = "".join(f"<li>{esc(notice)}</li>" for notice in notices)
+    return f'''
+      <aside class="dnd-layout-notices screen-only">
+        <strong>Check these against Foundry</strong>
+        <ul>{items}</ul>
+      </aside>'''
+
+
+def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str = "ledger", palette: str | None = None, paper: str = "a4") -> str:
     def field(
         value: Any,
         key: str,
@@ -225,41 +385,53 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
             '''
         )
 
-    spells_by_level = {level: 0 for level in range(1, 10)}
-    for slot in data["slot_defaults"]:
-        match = re.search(r"(\d+)", slot["label"])
-        if match:
-            spells_by_level[int(match.group(1))] = to_int(slot["value"])
-
-    slot_rows = []
-    for level in range(1, 10):
-        count = spells_by_level[level]
-        slot_rows.append(
-            f'''
+    slots = {slot["key"]: slot for slot in data["slot_defaults"]}
+    slots = {f"l{level}": {"label": f"Level {level}", "value": 0} for level in range(1, 10)} | slots
+    slot_rows = [
+        f'''
             <div class="dnd-layout-slot-row">
-              <span class="slot-level">Level {level}</span>
-              <span class="slot-pips">{render_tracker_pips(count, f"{sheet_id}-dnd-layout-slot-l{level}")}</span>
+              <span class="slot-level">{esc(slot["label"])}</span>
+              <span class="slot-pips">{render_tracker_pips(slot["value"], f"{sheet_id}-dnd-layout-slot-{key}")}</span>
             </div>
             '''
-        )
+        for key, slot in slots.items()
+    ]
 
-    class_entries = data["feature_groups"].get("Class Features", [])
-    species_entries = data["feature_groups"].get("Ancestry", [])
-    feat_entries = data["feature_groups"].get("Feats", [])
-    class_features_html = render_v2_list(class_entries, 12, sheet_id, "class") or '<p class="muted">No class features exported.</p>'
-    species_traits_html = render_v2_list(species_entries, 10, sheet_id, "species") or '<p class="muted">No ancestry traits exported.</p>'
-    feats_html = render_v2_list(feat_entries, 10, sheet_id, "feats") or '<p class="muted">No feats exported.</p>'
+    groups = data["feature_groups"]
+    assign_tracker_keys(groups, sheet_id)
 
-    armor_labels = {"Light Armor", "Medium Armor", "Heavy Armor", "Shields"}
-    weapon_profs = [prof for prof in data["proficiencies"] if prof not in armor_labels]
     armor_training = "".join(
-        f'<span class="dnd-layout-token {"active" if label in data["proficiencies"] else ""}">{esc(label)}</span>'
-        for label in ["Light Armor", "Medium Armor", "Heavy Armor", "Shields"]
+        f'<span class="dnd-layout-token {"active" if code in data["armor_training"] else ""}">{esc(label)}</span>'
+        for code, label in ARMOR_PROF_LABELS.items()
+    )
+    training_lines = [
+        ("Weapons", ", ".join(data["weapon_proficiencies"]) or "None"),
+        ("Mastery", ", ".join(data["weapon_masteries"])),
+        ("Tools", ", ".join(row["label"] for row in data["tool_rows"]) or "None"),
+        ("Languages", ", ".join(data["languages"]) or "None"),
+        *((label, ", ".join(entries)) for label, entries in data["defenses"]),
+    ]
+    training_html = "".join(
+        f'<div class="dnd-layout-note-line"><strong>{esc(label)}:</strong> {esc(text)}</div>'
+        for label, text in training_lines if text
     )
     passive_line = f'Passive Perception {data["passive_perception"]} · Passive Insight {data["passive_insight"]} · Passive Investigation {data["passive_investigation"]}'
-    senses_line = f'Speed {data["speed"]} ft'
-    if data["darkvision"]:
-        senses_line += f' · Darkvision {data["darkvision"]} ft'
+    units = data["speed_units"]
+    senses_line = " · ".join(
+        [f"Speed {data['speed']} {units}"]
+        + [f"{kind.title()} {value} {units}" for kind, value in data["other_speeds"].items()]
+        + [f"{kind.title()} {value} {units}" for kind, value in data["senses"].items()]
+    )
+
+    limits = page_one_limits(
+        data, [f"{label}: {text}" for label, text in training_lines if text] + [passive_line, senses_line], paper)
+
+    def page_one_list(group: str, empty: str) -> str:
+        return render_v2_list(groups.get(group, [])[:limits[group]]) or f'<p class="muted">{empty}</p>'
+
+    class_features_html = page_one_list("Class Features", "No class features exported.")
+    species_traits_html = page_one_list("Ancestry", "No ancestry traits exported.")
+    feats_html = page_one_list("Feats", "No feats exported.")
 
     backstory_text = "\n".join(
         section
@@ -273,7 +445,9 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         if section
     )
     equipment_text = "\n".join(
-        f"{item['quantity']}x {item['name']}" + (f" ({item['container']})" if item["container"] else "")
+        f"{item['quantity']}x {item['name']}"
+        + (f" ({item['container']})" if item["container"] else "")
+        + (f" · {item['attunement']}" if item["attunement"] else "")
         for item in sorted(data["inventory"], key=lambda row: (row["container"], row["name"]))
     )
     coin_fields = "".join(
@@ -325,7 +499,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
           </div>
           <table class="dnd-layout-table dnd-layout-spell-table">
             <tbody>{render_v2_spell_rows(data["active_spells"])}</tbody>
-          </table>
+          </table>{render_spell_library(data["spell_library"])}
         </section>
       </section>
 """
@@ -339,6 +513,11 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
           <button type="button" id="reset-dnd-layout" class="secondary">Reset Trackers</button>
         </div>
       </div>
+      {render_notices(data["notices"])}
+      <aside class="dnd-layout-notices screen-only" id="stale-dnd-layout" hidden>
+        <strong>This character was exported again since you edited these boxes</strong>
+        <ul></ul>
+      </aside>
 
       <section class="dnd-layout-page">
         <div class="dnd-layout-page-head">
@@ -422,7 +601,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
               </label>
               <div class="dnd-layout-mini-stat dnd-layout-hitdice-total">
                 <span>Total</span>
-                <span class="value">{esc(f"{data['hit_dice_total']}d{str(data['hit_die_size']).lstrip('dD')}" if data['hit_die_size'] else data['hit_dice_total'])}</span>
+                <span class="value{" is-long" if "+" in data["hit_dice_label"] else ""}">{esc(data["hit_dice_label"])}</span>
               </div>
             </div>
             <div class="dnd-layout-death-grid">
@@ -449,7 +628,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
           </article>
           <article class="dnd-layout-summary-card">
             <span class="dnd-layout-label">Speed</span>
-            <div class="value">{esc(data["speed"])} ft</div>
+            <div class="value">{esc(data["speed"])} {esc(units)}</div>
           </article>
           <article class="dnd-layout-summary-card">
             <span class="dnd-layout-label">Size</span>
@@ -480,7 +659,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
             <section class="dnd-layout-panel">
               <div class="dnd-layout-section-title">Weapons & Damage Cantrips</div>
               <table class="dnd-layout-table dnd-layout-attack-table">
-                <tbody>{render_v2_attack_rows(data["attacks"], max_rows=3)}</tbody>
+                <tbody>{render_v2_attack_rows(data["attacks"][:limits["attacks"]], min_rows=3)}</tbody>
               </table>
             </section>
 
@@ -503,9 +682,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
             <section class="dnd-layout-panel dnd-layout-training-panel">
               <div class="dnd-layout-section-title">Training & Senses</div>
               <div class="dnd-layout-token-row">{armor_training}</div>
-              <div class="dnd-layout-note-line"><strong>Weapons:</strong> {esc(", ".join(weapon_profs) or "None")}</div>
-              <div class="dnd-layout-note-line"><strong>Tools:</strong> {esc(", ".join(row["label"] for row in data["tool_rows"]) or "None")}</div>
-              <div class="dnd-layout-note-line"><strong>Languages:</strong> {esc(", ".join(data["languages"]) or "None")}</div>
+              {training_html}
               <div class="dnd-layout-note-line">{esc(passive_line)}</div>
               <div class="dnd-layout-note-line">{esc(senses_line)}</div>
               <div class="dnd-layout-inline-divider"></div>
@@ -516,6 +693,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         </div>
       </section>
 
+      {render_continued_page(data, limits, emblem)}
       <section class="dnd-layout-page dnd-layout-equipment-page">
         <div class="dnd-layout-page-head">
           <div>
@@ -526,12 +704,12 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         </div>
 
         <div class="dnd-layout-third-grid">
-          <section class="dnd-layout-panel">
+          <section class="dnd-layout-panel dnd-layout-breakable-panel">
             <div class="dnd-layout-section-title">Appearance</div>
             {field(data["notes"]["appearance"], "dnd-layout-appearance", "dnd-layout-input dnd-layout-area", multiline=True)}
           </section>
 
-          <section class="dnd-layout-panel">
+          <section class="dnd-layout-panel dnd-layout-breakable-panel">
             <div class="dnd-layout-section-title">Backstory</div>
             {field(backstory_text, "dnd-layout-backstory", "dnd-layout-input dnd-layout-area journal-area", multiline=True)}
           </section>
@@ -544,6 +722,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
       </section>
 
       {spellcasting_section_html}
+      {render_descriptions_page(data, emblem) if data.get("include_descriptions") else ""}
     </div>
     """
 
@@ -1190,14 +1369,34 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
       white-space: nowrap;
     }
     .dnd-layout-damage-type { white-space: normal; }
-    .dnd-layout-spell-table td:nth-child(1) { width: 6%; text-align: center; }
-    .dnd-layout-spell-table td:nth-child(2) { width: 29%; }
-    .dnd-layout-spell-table td:nth-child(3) { width: 11%; }
-    .dnd-layout-spell-table td:nth-child(4) { width: 12%; }
-    .dnd-layout-spell-table td:nth-child(5) { width: 17%; text-align: center; letter-spacing: 0.08em; }
-    .dnd-layout-spell-table td:nth-child(6) { width: 25%; }
+    .dnd-layout-spell-table td:nth-child(1) { width: 5%; text-align: center; }
+    .dnd-layout-spell-table td:nth-child(2) { width: 23%; }
+    .dnd-layout-spell-table td:nth-child(3) { width: 12%; }
+    .dnd-layout-spell-table td:nth-child(4) { width: 9%; }
+    .dnd-layout-spell-table td:nth-child(5) { width: 39%; }
+    .dnd-layout-spell-table td:nth-child(6) { width: 12%; }
+    .dnd-layout-spell-library { margin-top: 14px; }
+    .print-text { display: none; }
+    .dnd-layout-extra-panels { display: grid; gap: 12px; }
+    .dnd-layout-notices {
+      margin: 0 0 12px;
+      padding: 10px 16px;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      background: var(--panel);
+      font-size: 0.86rem;
+    }
+    .dnd-layout-notices[hidden] { display: none; }
+    .dnd-layout-notices ul { margin: 6px 0 0; padding-left: 18px; }
+    .dnd-layout-notices li + li { margin-top: 4px; }
+    .dnd-layout-notices button { min-height: 0; padding: 4px 10px; margin-left: 6px; }
+    .dnd-layout-description-list { columns: 2; column-gap: 22px; }
+    .dnd-layout-description { break-inside: avoid; margin-bottom: 10px; font-size: 0.86rem; line-height: 1.36; }
+    .dnd-layout-description h4 { margin: 0; font-size: 0.95rem; }
+    .dnd-layout-description p { margin: 2px 0 0; }
+    .dnd-layout-description-detail { color: var(--ink-soft); font-size: 0.78rem; }
     .dnd-layout-spell-legend,
-    .spell-flags-cell {
+    .spell-flags {
       display: flex;
       flex-wrap: wrap;
       gap: 4px;
@@ -1290,6 +1489,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         grid-template-columns: 1fr;
       }
       .dnd-layout-tall-panel ul { columns: 1; }
+      .dnd-layout-description-list { columns: 1; }
     }
     @media print {
       @page { size: A4; margin: 9mm; }
@@ -1313,6 +1513,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
       }
       .dnd-layout-page:last-child { margin-bottom: 0; }
       .dnd-layout-spell-page,
+      .dnd-layout-extra-page,
       .dnd-layout-equipment-page { break-before: page; }
       .dnd-layout-page-head {
         flex-direction: row;
@@ -1456,7 +1657,8 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         font-size: 0.62rem;
       }
       .dnd-layout-subtitle,
-      .spell-flag { font-size: 0.60rem; }
+      .spell-flag { font-size: 0.56rem; letter-spacing: 0.05em; padding: 1px 5px; }
+      .spell-flags { flex-wrap: nowrap; gap: 3px; }
       .dnd-layout-summary-card {
         min-height: 54px;
         padding: 6px;
@@ -1518,6 +1720,7 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         justify-self: start;
         font-size: 0.92rem;
       }
+      .dnd-layout-hitdice-total .value.is-long { font-size: 0.68rem; }
       .dnd-layout-attack-table td:nth-child(3) {
         width: 24%;
       }
@@ -1620,14 +1823,38 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
       .dnd-layout-ability-card,
       .dnd-layout-summary-card { break-inside: avoid; }
       .dnd-layout-breakable-panel { break-inside: auto; }
+      .dnd-layout-table tr { break-inside: avoid; }
+      textarea.v2-field { display: none; }
+      .print-text {
+        display: block;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: 0.72rem;
+        line-height: 1.42;
+        min-height: 86px;
+      }
+      .print-text.journal-area { min-height: 136px; }
+      .print-text.equipment-area { min-height: 220px; columns: 2; column-gap: 18px; }
+      .dnd-layout-description-list { columns: 2 !important; }
+      .dnd-layout-description { font-size: 0.7rem; }
+      .dnd-layout-description h4 { font-size: 0.78rem; }
+      .dnd-layout-description-detail { font-size: 0.64rem; }
     }
     """
 
-    storage_key = json.dumps(f"foundry-dnd-layout:{sheet_id}:{style}")
+    # Characters can share a name, so the export's own id (when there is one)
+    # keeps their saved trackers apart.
+    storage_key = json.dumps(f"foundry-dnd-layout:{sheet_id}{data.get('storage_suffix', '')}:{style}")
     script = f"""
     (() => {{
       const storageKey = {storage_key};
-      const state = JSON.parse(localStorage.getItem(storageKey) || "{{}}");
+      let state = {{}};
+      try {{ state = JSON.parse(localStorage.getItem(storageKey)) || {{}}; }} catch (error) {{ /* unreadable: start fresh */ }}
+      // The exported value each edit replaced. When a newer export brings a
+      // different value, an old edit must not hide it.
+      const exported = state.__exported || (state.__exported = {{}});
+      const store = () => localStorage.setItem(storageKey, JSON.stringify(state));
+      const exportedValue = (node) => node.type === "checkbox" ? node.defaultChecked : node.defaultValue;
       const persistNodes = document.querySelectorAll("[data-persist]");
       const printValueNodes = document.querySelectorAll("[data-print-value]");
       const livePrintValues = new Map();
@@ -1635,6 +1862,8 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         for (const node of document.querySelectorAll("textarea.v2-field")) {{
           node.style.height = "auto";
           node.style.height = `${{Math.max(node.scrollHeight, node.offsetHeight)}}px`;
+          const twin = document.querySelector(`[data-print-for="${{node.dataset.persist}}"]`);
+          if (twin) twin.textContent = node.value;
         }}
       }};
       const applyPrintValues = () => {{
@@ -1652,26 +1881,59 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         autoSizeTextareas();
       }};
 
+      const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+      const staleTexts = [];
       for (const node of persistNodes) {{
         const key = node.dataset.persist;
-        if (Object.prototype.hasOwnProperty.call(state, key)) {{
-          if (node.type === "checkbox") {{
-            node.checked = Boolean(state[key]);
+        if (has(state, key)) {{
+          const replaced = has(exported, key) && exported[key] !== exportedValue(node);
+          if (replaced && node.tagName !== "TEXTAREA") {{
+            delete state[key];
+            delete exported[key];
+            store();
           }} else {{
-            node.value = state[key];
+            if (node.type === "checkbox") node.checked = Boolean(state[key]);
+            else node.value = state[key];
+            // Free text may hold notes the export knows nothing about: ask.
+            if (replaced) staleTexts.push(node);
           }}
         }}
 
-        const save = () => {{
+        node.addEventListener(node.type === "checkbox" ? "change" : "input", () => {{
+          if (!has(exported, key)) exported[key] = exportedValue(node);
           state[key] = node.type === "checkbox" ? node.checked : node.value;
-          localStorage.setItem(storageKey, JSON.stringify(state));
-          if (node.tagName === "TEXTAREA") {{
-            node.style.height = "auto";
-            node.style.height = `${{Math.max(node.scrollHeight, node.offsetHeight)}}px`;
-          }}
-        }};
+          store();
+          if (node.tagName === "TEXTAREA") autoSizeTextareas();
+        }});
+      }}
 
-        node.addEventListener(node.type === "checkbox" ? "change" : "input", save);
+      const stalePanel = document.getElementById("stale-dnd-layout");
+      for (const node of staleTexts) {{
+        const key = node.dataset.persist;
+        const row = document.createElement("li");
+        const title = node.closest("section").querySelector(".dnd-layout-section-title");
+        row.textContent = `${{title ? title.textContent : "Notes"}}: showing your version.`;
+        const choice = (label, apply) => {{
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.addEventListener("click", () => {{
+            apply();
+            store();
+            autoSizeTextareas();
+            row.remove();
+            stalePanel.hidden = !stalePanel.querySelector("li");
+          }});
+          row.append(button);
+        }};
+        choice("Use the new export", () => {{
+          node.value = node.defaultValue;
+          delete state[key];
+          delete exported[key];
+        }});
+        choice("Keep mine", () => {{ exported[key] = node.defaultValue; }});
+        stalePanel.querySelector("ul").append(row);
+        stalePanel.hidden = false;
       }}
 
       autoSizeTextareas();
@@ -2061,7 +2323,7 @@ def render_character_sheet(
     include_footer: bool = True,
     paper: str = "a4",
 ) -> str:
-    html = render_dnd_layout_template(data, sheet_id, style=style, palette=palette_decoration)
+    html = render_dnd_layout_template(data, sheet_id, style=style, palette=palette_decoration, paper=paper)
     html = html.replace(
         '"foundry-dnd-layout:',
         f'"foundry-sheet-v{APP_STORAGE_VERSION}-data:',
@@ -2069,6 +2331,7 @@ def render_character_sheet(
     html = html.replace("dnd-layout/", f"v{APP_VERSION}/")
     html = html.replace("print-dnd-layout", "print-sheet")
     html = html.replace("reset-dnd-layout", "reset-sheet")
+    html = html.replace("stale-dnd-layout", "stale-sheet")
     html = html.replace("dnd-layout-", "sheet-")
     html = html.replace("dnd-layout", "sheet")
     html = html.replace("@page { size: A4; margin: 9mm; }", f"@page {{ {PAPER_PROFILES[paper]} }}")
