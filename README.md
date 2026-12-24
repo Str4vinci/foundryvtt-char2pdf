@@ -6,7 +6,7 @@ Current support is for Foundry's `dnd5e` system, including D&D 2024-style charac
 
 It also reads and writes **Lion's Den "Fight Club 5e" / "Game Master 5" XML** (the format those mobile apps use). Fight Club characters are D&D 5e too, so they render through the same engine — every theme, color mode, paper size, and the web UI work identically — and any character can be converted back out to Fight Club XML with `--to-fightclub`. See [Fight Club 5e XML](#fight-club-5e-xml).
 
-Current release: `v0.4.0` — see the [changelog](CHANGELOG.md) for what changed in each release.
+Current release: `v0.5.0` — see the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## Screenshots
 
@@ -97,7 +97,7 @@ This starts a small local server (bound to `127.0.0.1`, nothing exposed to your 
 
 ## Windows executable
 
-Run the `Windows EXE` GitHub Actions workflow, download and unzip the `char2pdf-windows-exe` artifact, and double-click `char2pdf.exe`. It starts the same web UI as `--serve` and writes sheets to an `output/` folder beside the executable (PDF export still needs a Chromium-compatible browser installed). To build locally on Windows:
+Download `char2pdf.exe` from the [latest release](https://github.com/Str4vinci/foundryvtt-char2pdf/releases/latest) (`v0.5.0` or later) and double-click it. For an unreleased version, run the `Windows EXE` GitHub Actions workflow and unzip its `char2pdf-windows-exe` artifact. It starts the same web UI as `--serve` and writes sheets to an `output/` folder beside the executable (PDF export still needs a Chromium-compatible browser installed). To build locally on Windows:
 
 ```bash
 python -m pip install -r requirements-build.txt

@@ -16,6 +16,8 @@ this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 ### Themes
 
 - Every theme now recolors the whole sheet, not just the accent: each one
@@ -332,7 +334,8 @@ Initial release.
   AC, initiative, spell save DC — are computed from the actor data.
 - Python 3.10+, standard library only.
 
-[Unreleased]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Str4vinci/foundryvtt-char2pdf/compare/v0.1.0...v0.2.0

@@ -2,5 +2,5 @@
 
 from __future__ import annotations
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 APP_STORAGE_VERSION = APP_VERSION.replace(".", "-")
