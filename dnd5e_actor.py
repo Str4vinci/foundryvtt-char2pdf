@@ -417,13 +417,10 @@ def _apply_change(actor: dict[str, Any], change: dict[str, Any], ctx: dict[str, 
             return f"adds {text.lstrip('+ ')} to {_field_name(path)}: roll it separately, the sheet prints flat bonuses only"
         return None
     if _NUMBER_FIELDS.match(path):
-        if path.startswith("attributes.movement.speeds.") and text == "@attributes.movement.walk" and mode == _OVERRIDE:
-            _set_path(system, path, text)  # follows the walking speed, whatever that becomes
-            return None
-        delta = _strict_number(text, ctx)
+        # The walking speed as changed so far, which is what a flying speed copies.
+        walk = to_int(_get_path(system, "attributes.movement.speeds.walk"))
+        delta = _strict_number(text, {**ctx, "@attributes.movement.walk": walk})
         if delta is None:
-            if "?" in text:
-                text = "a conditional formula"
             verb = "adds" if mode == _ADD else "sets"
             what = f"{text} to {_field_name(path)}" if mode == _ADD else f"{_field_name(path)} to {text}"
             return f"{verb} {what}, which the sheet cannot work out"
