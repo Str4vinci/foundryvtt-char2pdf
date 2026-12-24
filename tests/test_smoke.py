@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import dnd5e_rules
 import generate_character_sheet as sheet
+import themes
 
 MINIMAL_ACTOR = {
     "name": "CI Cleric",
@@ -96,7 +98,7 @@ class GenerationSmokeTests(unittest.TestCase):
             tmp_path = Path(tmp)
             paths = sheet.write_output(write_actor(tmp_path), tmp_path, all_themes=True, mode="mono")
 
-            self.assertEqual(len(paths), len(sheet.THEMES))
+            self.assertEqual(len(paths), len(themes.THEMES))
             for path in paths:
                 html = path.read_text(encoding="utf-8")
                 self.assertIn("<!doctype html>", html)
@@ -154,7 +156,7 @@ class NullFieldRobustnessTests(unittest.TestCase):
     }
 
     def test_sheet_context_survives_null_fields(self) -> None:
-        context = sheet.sheet_context(self.NULL_FIELD_ACTOR)
+        context = dnd5e_rules.sheet_context(self.NULL_FIELD_ACTOR)
         self.assertEqual(context["level"], 0)
         # A null ability value coerces to 0 exactly like a missing one.
         self.assertEqual([row["score"] for row in context["ability_rows"]][0], 0)

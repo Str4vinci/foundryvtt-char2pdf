@@ -192,7 +192,7 @@ Issues and pull requests are welcome.
 - Add a `CHANGELOG.md` entry under `## [Unreleased]` for anything users would notice.
 - When fixing a rendering bug, include a sanitized actor JSON (or a minimal repro) that triggers it.
 - Do not commit private actor exports, generated `output/`, or third-party copyrighted artwork.
-- New themes should add an entry to `THEMES` in `generate_character_sheet.py` with a full `light` and `dark` palette (via `_light(...)` / `_dark(...)`), plus a `PALETTE_DECORATIONS` entry for fonts and decoration. `tests/test_themes.py` checks contrast automatically. If the theme uses a new typeface, add it to `tools/fetch_fonts.py` (open licenses only) and commit the fetched files.
+- New themes should add an entry to `THEMES` in `themes.py` with a full `light` and `dark` palette (via `_light(...)` / `_dark(...)`), plus a `PALETTE_DECORATIONS` entry for fonts and decoration. `tests/test_themes.py` checks contrast automatically. If the theme uses a new typeface, add it to `tools/fetch_fonts.py` (open licenses only) and commit the fetched files.
 - New class emblems go in `emblems.py`: a 24×24 line drawing that uses `currentColor`, so it follows the theme accent and mono mode.
 - New TTRPG-system support should live behind the system-adapter boundary so the existing `dnd5e` path is not regressed. See [Adding a new game system](#adding-a-new-game-system).
 

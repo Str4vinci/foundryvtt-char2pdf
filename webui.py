@@ -22,9 +22,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import dnd5e_rules
 import fightclub
 import generate_character_sheet as gen
+import sheet_template
 import systems
+import themes
+import version
 
 # Where generated files are written. Configured by run(); used by the HTTP path.
 OUTPUT_DIR = Path("output")
@@ -71,9 +75,9 @@ def load_actor(actor: dict) -> dict:
     adapter = systems.detect_adapter(actor)
     context = adapter.build_context(actor)
     default = adapter.default_theme(actor) or "ledger"
-    default = default if default in gen.THEMES else "ledger"
+    default = default if default in themes.THEMES else "ledger"
     name = actor.get("name") or "Unnamed Character"
-    sheet_id = gen.slugify(actor.get("name", "sheet"))
+    sheet_id = dnd5e_rules.slugify(actor.get("name", "sheet"))
     with _LOCK:
         STATE.adapter = adapter
         STATE.context = context
@@ -91,14 +95,14 @@ def load_actor(actor: dict) -> dict:
 def theme_list() -> list[dict]:
     """Theme names + accent swatches + group for the sidebar list."""
     out = []
-    for name, entry in gen.THEMES.items():
+    for name, entry in themes.THEMES.items():
         if name in _LAYOUT_THEMES:
             group = "Layouts"
-        elif name in gen.CLASS_THEME_COLORS:
+        elif name in themes.CLASS_THEME_COLORS:
             group = "Class themes"
         else:
             group = "Curated palettes"
-        palette = gen.build_theme_palette(entry)
+        palette = themes.build_theme_palette(entry)
         out.append({
             "name": name,
             "light_accent": palette["light"]["accent"],
@@ -111,9 +115,9 @@ def theme_list() -> list[dict]:
 
 
 def _resolve(theme: str) -> tuple[str, dict]:
-    resolved = gen.resolve_theme_entry(theme)
+    resolved = themes.resolve_theme_entry(theme)
     if resolved is None:
-        return "ledger", dict(gen.THEMES["ledger"])
+        return "ledger", dict(themes.THEMES["ledger"])
     return resolved
 
 
@@ -134,7 +138,7 @@ def render_preview(theme: str, mode: str | None, paper: str = "a4") -> str:
         sheet_id,
         style=entry["base"],
         initial_theme=mode or entry.get("default_mode"),
-        theme_palette=gen.build_theme_palette(entry),
+        theme_palette=themes.build_theme_palette(entry),
         palette_decoration=entry.get("decoration"),
         include_footer=True,
         paper=paper,
@@ -194,7 +198,7 @@ class _BodyTooLarge(_BodyError):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"char2pdf-webui/{gen.APP_VERSION}"
+    server_version = f"char2pdf-webui/{version.APP_VERSION}"
     # Socket timeout for reads/writes, so a client that stalls mid-request
     # cannot pin a handler thread (and the shared state) forever.
     timeout = 60
@@ -314,9 +318,9 @@ class Handler(BaseHTTPRequestHandler):
         theme = (query.get("palette") or ["ledger"])[0]
         mode = (query.get("theme") or ["light"])[0]
         paper = (query.get("paper") or ["a4"])[0]
-        if paper not in gen.PAPER_PROFILES:
+        if paper not in sheet_template.PAPER_PROFILES:
             paper = "a4"
-        if mode not in gen.MODE_CHOICES:
+        if mode not in themes.MODE_CHOICES:
             mode = None
         try:
             html = render_preview(theme, mode, paper)
@@ -372,10 +376,10 @@ class Handler(BaseHTTPRequestHandler):
         paper = opts.get("paper") or "a4"
         footer = bool(opts.get("footer", True))
         want_pdf = bool(opts.get("pdf", False))
-        if paper not in gen.PAPER_PROFILES:
+        if paper not in sheet_template.PAPER_PROFILES:
             self._err(HTTPStatus.BAD_REQUEST, f"Unknown paper {paper!r}.")
             return
-        if mode is not None and mode not in gen.MODE_CHOICES:
+        if mode is not None and mode not in themes.MODE_CHOICES:
             self._err(HTTPStatus.BAD_REQUEST, f"Unknown mode {mode!r}.")
             return
         try:
@@ -816,7 +820,7 @@ window.addEventListener("resize", fitPreview);
 </html>
 """
 
-INDEX_HTML = _PAGE.replace("__VERSION__", gen.APP_VERSION)
+INDEX_HTML = _PAGE.replace("__VERSION__", version.APP_VERSION)
 
 
 if __name__ == "__main__":

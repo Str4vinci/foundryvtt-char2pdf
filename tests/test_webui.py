@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import generate_character_sheet as sheet
+import themes
 import webui
 
 MINIMAL_ACTOR = {
@@ -40,9 +41,9 @@ class HelperTests(unittest.TestCase):
         self.assertIsNotNone(webui.STATE.context)
 
     def test_theme_list_covers_all_registered_themes(self) -> None:
-        themes = webui.theme_list()
-        self.assertEqual(len(themes), len(sheet.THEMES))
-        self.assertTrue(all("light_accent" in t for t in themes))
+        listed = webui.theme_list()
+        self.assertEqual(len(listed), len(themes.THEMES))
+        self.assertTrue(all("light_accent" in t for t in listed))
 
     def test_render_preview_applies_decoration_and_mode(self) -> None:
         webui.load_actor(MINIMAL_ACTOR)
@@ -110,7 +111,7 @@ class ServerTests(unittest.TestCase):
 
         status, _, body = self._req("GET", "/themes")
         self.assertEqual(status, 200)
-        self.assertEqual(len(json.loads(body)), len(sheet.THEMES))
+        self.assertEqual(len(json.loads(body)), len(themes.THEMES))
 
     def test_preview_requires_actor(self) -> None:
         status, _, _ = self._req("GET", "/preview?theme=ledger")
