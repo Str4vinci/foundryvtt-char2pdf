@@ -105,6 +105,19 @@ Foundry once.
 - New `--descriptions` flag (a checkbox in the web UI) adds pages with the text
   of features and spells.
 
+### At the table
+
+- Hit points have a bar and Damage, Heal and Max buttons on screen. Damage uses
+  up temporary hit points first, and healing stops at the maximum.
+- A Long Rest button restores hit points, hit dice (half of them in the 2014
+  rules), spell slots, death saves, and the features that return on a rest. It
+  can be undone for 30 seconds.
+- Spells are on the page after the main one. Equipment and notes follow.
+- Animations for marks, hit points and the color mode switch, chosen in the
+  toolbar: Quiet (the default), Arcane, Tabletop, Ember, Runes, Clockwork or Off.
+  They start at Off if the computer asks for reduced motion, and never affect
+  printing.
+
 ### Saved edits
 
 - When a character is exported again, changed numbers replace older edits. Edited
