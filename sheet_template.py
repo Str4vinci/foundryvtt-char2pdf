@@ -6,6 +6,7 @@ import html
 import json
 import math
 import re
+import textwrap
 from typing import Any
 
 import emblems
@@ -273,35 +274,50 @@ def render_descriptions_page(data: dict[str, Any], emblem: str) -> str:
 PAGE_ONE_LIMITS = {"attacks": (5, 3), "Feats": (10, 5), "Ancestry": (10, 5), "Class Features": (12, 6)}
 # Printed height next to the ability scores, in mm.
 PAGE_ONE_HEIGHT = {"a4": 190, "letter": 166}
+# How much taller, in mm, a full first page gets with the typefaces of these looks.
+TALL_TYPEFACES = {"kanagawa": 10, "dracula": 8, "tokyo-night": 4, "grimoire": 4, "nord": 3, "solarized": 3, "gazette": 2}
 # The training panel without its text lines: title, armor tokens, coin purse.
 TRAINING_FRAME = 34
 
 
-def page_one_limits(data: dict[str, Any], training_lines: list[str], paper: str) -> dict[str, int]:
+def page_one_limits(data: dict[str, Any], training_lines: list[str], paper: str, look: str = "") -> dict[str, int]:
     """How many entries of each list fit on the first printed page."""
     counts = {"attacks": len(data["attacks"])}
     counts |= {group: len(data["feature_groups"].get(group, [])) for group in PAGE_ONE_LIMITS if group != "attacks"}
     shown = {key: min(counts[key], most) for key, (most, _least) in PAGE_ONE_LIMITS.items()}
+    room = PAGE_ONE_HEIGHT[paper] - TALL_TYPEFACES.get(look, 0)
+
+    def lines(text: str, width: int) -> int:
+        return max(1, len(textwrap.wrap(text, width)))
+
+    def list_lines(group: str) -> list[int]:
+        entries = data["feature_groups"].get(group, [])[:shown[group]]
+        # Each tracker mark takes about the width of two letters.
+        return [lines(entry["name"] + " " + "xx" * min(entry["uses_max"], 12), 23) for entry in entries]
 
     def height() -> float:
-        notes = [len(attack["notes"]) for attack in data["attacks"][:shown["attacks"]]]
-        attacks = sum(2.4 + 3.1 * max(1, math.ceil(length / 22)) for length in notes) + 5.5 * max(0, 3 - len(notes))
-        features = 4.3 * (math.ceil(shown["Class Features"] / 2) + max(shown["Feats"], shown["Ancestry"], 1))
+        rows = [max(lines(attack["notes"], 19), lines(attack["name"], 14), lines(attack["damage"], 16))
+                for attack in data["attacks"][:shown["attacks"]]]
+        attacks = sum(2.4 + 3.1 * count for count in rows) + 5.5 * max(0, 3 - len(rows))
+        class_lines = list_lines("Class Features")
+        # Two columns: a two-line entry cannot be split between them.
+        class_height = math.ceil(sum(class_lines) / 2) + (1 if max(class_lines, default=1) > 1 else 0)
+        features = 4.3 * (class_height + max(sum(list_lines("Feats")), sum(list_lines("Ancestry")), 1))
         training = 4.6 * sum(math.ceil(len(line) / 56) for line in training_lines)
         return 12 + attacks + 28 + features + TRAINING_FRAME + training + 10  # panel frames and gaps
 
     full = dict(shown)
     for key, (_most, least) in PAGE_ONE_LIMITS.items():
-        while shown[key] > least and height() > PAGE_ONE_HEIGHT[paper]:
+        while shown[key] > least and height() > room:
             shown[key] -= 1
-    if height() <= PAGE_ONE_HEIGHT[paper]:
+    if height() <= room:
         return shown | {"training": 1}
     # Too much even with short lists. Move the training panel in one piece, so
     # the browser does not break the page wherever it likes.
     training_lines = []
     shown |= full
     for key, (_most, least) in PAGE_ONE_LIMITS.items():
-        while shown[key] > least and height() - TRAINING_FRAME > PAGE_ONE_HEIGHT[paper]:
+        while shown[key] > least and height() - TRAINING_FRAME > room:
             shown[key] -= 1
     return shown | {"training": 0}
 
@@ -450,7 +466,8 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
     )
 
     limits = page_one_limits(
-        data, [f"{label}: {text}" for label, text in training_lines if text] + [passive_line, senses_line], paper)
+        data, [f"{label}: {text}" for label, text in training_lines if text] + [passive_line, senses_line],
+        paper, palette or style)
 
     def page_one_list(group: str, empty: str) -> str:
         return render_v2_list(groups.get(group, [])[:limits[group]]) or f'<p class="muted">{empty}</p>'
@@ -1543,6 +1560,8 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
       .dnd-layout-spell-page,
       .dnd-layout-extra-page,
       .dnd-layout-equipment-page { break-before: page; }
+      /* What did not fit on page one shares a page with the equipment. */
+      .dnd-layout-extra-page + .dnd-layout-equipment-page { break-before: auto; }
       .dnd-layout-page-head {
         flex-direction: row;
         align-items: flex-start;

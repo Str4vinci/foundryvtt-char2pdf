@@ -88,7 +88,8 @@ Foundry once.
   the total, not what was left on export day.
 - Warlock Pact slots, hit dice of several classes, and the speed and bonus
   fields of dnd5e 6.x are read. Older 3.x layouts still work.
-- Active effects are applied. What cannot be applied is listed above the sheet
+- Active effects are applied. Temporary ones, such as a rage that was running on
+  export day, are left out and mentioned. What cannot be applied is listed above the sheet
   on screen, in the web UI, and as `note:` lines in the terminal.
 
 ### Nothing left out
@@ -96,6 +97,8 @@ Foundry once.
 - Potions and other consumables are in the equipment list.
 - Long lists of weapons, features and spells continue on an extra page instead
   of being cut. Unprepared spells are listed by level.
+- Class features of older characters are listed as class features again. They
+  used to end up under Feats, because old items do not say what they are.
 - Resistances, immunities, weapon masteries, attunement and subclass resources
   are shown.
 - New `--descriptions` flag (a checkbox in the web UI) adds pages with the text
@@ -114,7 +117,8 @@ Foundry once.
 
 - Long text runs on to the next page instead of being cut or leaving pages almost
   blank. Page one keeps its layout in every theme on A4 and Letter; what does not
-  fit moves to the extra page. Spell tags stay on one line (about 30 spells fit on a page, not 10).
+  fit moves to the next page, together with the equipment. Spell tags stay on one
+  line (about 30 spells fit on a page, not 10).
 
 ### Fight Club XML
 

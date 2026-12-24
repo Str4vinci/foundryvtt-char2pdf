@@ -20,9 +20,9 @@ from dnd5e_formulas import (
     _mapping,
     build_formula_context,
     has_dice,
-    resolve_formula,
     to_int,
     to_number,
+    try_formula,
 )
 
 ABILITY_WORDS = {
@@ -308,12 +308,25 @@ def _change_mode(change: dict[str, Any]) -> int:
     return to_int(change.get("mode"), _ADD)
 
 
-def _active_changes(actor: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    """(source label, change) for every change in force, in the order Foundry applies them."""
-    sources = [("", actor.get("effects"))]
-    sources += [(item["name"], item.get("effects")) for item in actor["items"] if not _is_suppressed(item)]
-    found = []
-    for owner, effects in sources:
+def _is_temporary(effect: dict[str, Any]) -> bool:
+    """Whether an effect runs out, like Rage or Bless."""
+    duration = _mapping(effect.get("duration"))
+    return any(to_number(duration.get(key)) > 0 for key in ("value", "seconds", "rounds", "turns"))
+
+
+def _active_changes(actor: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
+    """Every lasting change as (source label, change), in Foundry's order, plus notices.
+
+    Temporary effects are left out: a rage that was running on export day does
+    not belong on a printed sheet.
+    """
+    sources = [("", actor.get("effects"), False)]
+    for item in actor["items"]:
+        if not _is_suppressed(item):
+            has_armor_class = item.get("type") == "equipment" and to_int(item["system"].get("armor", {}).get("value")) > 0
+            sources.append((item["name"], item.get("effects"), has_armor_class))
+    found, notices = [], []
+    for owner, effects, has_armor_class in sources:
         for effect in effects or []:
             if not isinstance(effect, dict) or effect.get("disabled") or effect.get("type") == "enchantment":
                 continue
@@ -323,13 +336,22 @@ def _active_changes(actor: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
             if owner and owner.casefold() != label.casefold():
                 label = f"{label} ({owner})"
             changes = effect.get("changes") or _mapping(effect.get("system")).get("changes") or []
-            found += [(label, change) for change in changes if isinstance(change, dict) and change.get("key")]
+            changes = [change for change in changes if isinstance(change, dict) and change.get("key")]
+            if changes and _is_temporary(effect):
+                notices.append(f"“{effect.get('name') or label}” is temporary, so the sheet leaves its bonuses out.")
+                continue
+            for change in changes:
+                if str(change["key"]).strip() != "system.attributes.ac.value":
+                    found.append((label, change))
+                elif _change_mode(change) == _ADD and not has_armor_class:
+                    # Foundry works armor class out afterwards, which undoes such changes.
+                    notices.append(f"“{label}” changes armor class in an old way that Foundry ignores. The sheet does the same.")
 
     def priority(entry: tuple[str, dict[str, Any]]) -> float:
         change = entry[1]
         return to_number(change.get("priority"), _change_mode(change) * 10)
 
-    return sorted(found, key=priority)
+    return sorted(found, key=priority), notices
 
 
 def _combine(current: Any, delta: float, mode: int) -> float:
@@ -387,16 +409,24 @@ def _apply_change(actor: dict[str, Any], change: dict[str, Any], ctx: dict[str, 
         text = f"-({text})"
     if _FORMULA_FIELDS.match(path):
         current = str(_get_path(system, path) or "").strip()
-        if mode not in (_ADD, _OVERRIDE):
+        flat_text = re.sub(r"\d*d\d+(?:[a-z]+\d*)*", "0", text.lstrip("+ "))
+        if mode not in (_ADD, _OVERRIDE) or (text and try_formula(flat_text, ctx) is None):
             return unsupported
         _set_path(system, path, f"{current} + {text.lstrip('+ ')}" if current and mode == _ADD else text)
         if has_dice(text) and not path.endswith(".damage"):
             return f"adds {text.lstrip('+ ')} to {_field_name(path)}: roll it separately, the sheet prints flat bonuses only"
         return None
     if _NUMBER_FIELDS.match(path):
+        if path.startswith("attributes.movement.speeds.") and text == "@attributes.movement.walk" and mode == _OVERRIDE:
+            _set_path(system, path, text)  # follows the walking speed, whatever that becomes
+            return None
         delta = _strict_number(text, ctx)
         if delta is None:
-            return f"sets {_field_name(path)} to {text!r}, which the sheet cannot work out"
+            if "?" in text:
+                text = "a conditional formula"
+            verb = "adds" if mode == _ADD else "sets"
+            what = f"{text} to {_field_name(path)}" if mode == _ADD else f"{_field_name(path)} to {text}"
+            return f"{verb} {what}, which the sheet cannot work out"
         if path == "attributes.hp.max" and mode == _ADD and system["attributes"]["hp"].get("max") in (None, ""):
             path = "attributes.hp.bonuses.overall"  # keep "calculated from class levels" intact
             _set_path(system, path, f"{_get_path(system, path) or 0} + {int(delta)}")
@@ -417,15 +447,17 @@ def _strict_number(text: str, ctx: dict[str, int]) -> float | None:
     references = re.findall(r"@[\w.\-]+", text)
     if not references or any(reference not in ctx for reference in references) or has_dice(text):
         return None
-    return float(resolve_formula(text, ctx))
+    value = try_formula(text, ctx)
+    return None if value is None else float(value)
 
 
 def prepare_actor(actor: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Return a normalized copy of ``actor`` with its active effects applied, plus notices."""
     prepared = _normalize(actor)
     ctx = build_formula_context(prepared)
-    notices: list[str] = []
-    for label, change in _active_changes(prepared):
+    changes, notices = _active_changes(prepared)
+    notices = list(dict.fromkeys(notices))
+    for label, change in changes:
         problem = _apply_change(prepared, change, ctx)
         if problem:
             notice = f"“{label}” {problem}."

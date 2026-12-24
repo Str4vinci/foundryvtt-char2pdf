@@ -266,6 +266,32 @@ class ActiveEffectTests(unittest.TestCase):
         feat = make_item("feat", "Jack", [make_effect("Jack", ("flags.dnd5e.jackOfAllTrades", OVERRIDE, "1"))])
         self.assertEqual(skill(make_actor(feat), "Athletics"), "+0")  # -1 STR, half of +3
 
+    def test_temporary_effects_are_left_out(self) -> None:
+        rage = make_effect("Rage", ("system.bonuses.mwak.damage", ADD, "+2"), duration={"value": 10, "units": "rounds"})
+        lasting = make_effect("Archery", ("system.bonuses.mwak.damage", ADD, "+1"), duration={"units": "seconds"})
+        actor = {**make_actor(make_weapon("Mace")), "effects": [rage, rage, lasting]}
+        context = sheet_context(actor)
+        self.assertEqual(context["attacks"][0]["damage"], "1d8 Piercing")
+        self.assertEqual(sum("“Rage” is temporary" in notice for notice in context["notices"]), 1)
+
+    def test_conditional_formulas_are_reported_not_dropped(self) -> None:
+        monk = make_effect("Fast", ("system.attributes.movement.walk", ADD, "@details.level > 5 ? 15 : 10"),
+                           ("system.attributes.movement.fly", OVERRIDE, "@attributes.movement.walk"))
+        elf = make_item("race", "Elf", movement={"walk": 30})
+        context = sheet_context(make_actor(elf, make_item("feat", "Fast", [monk])))
+        self.assertIn("“Fast” adds a conditional formula to speed, which the sheet cannot work out.", context["notices"])
+        self.assertEqual((context["speed"], context["other_speeds"]), (30, {"fly": 30}))
+
+    def test_old_armor_class_effects_are_ignored_like_in_foundry(self) -> None:
+        change = "system.attributes.ac.value"
+        mail = make_armor("Chain Mail", "heavy", 16, 0)
+        mail["effects"] = [make_effect("AC=16", (change, OVERRIDE, "16"))]
+        actor = {**make_actor(mail), "effects": [make_effect("Defense", (change, ADD, "1"))]}
+        context = sheet_context(actor)
+        self.assertEqual(context["ac"], 16)
+        self.assertEqual([notice for notice in context["notices"] if "armor class" in notice],
+                         ["“Defense” changes armor class in an old way that Foundry ignores. The sheet does the same."])
+
     def test_what_cannot_be_applied_is_reported(self) -> None:
         effects = [
             make_effect("Bless", ("system.bonuses.abilities.save", ADD, "1d4")),
@@ -278,7 +304,7 @@ class ActiveEffectTests(unittest.TestCase):
             self.assertIn(name, notices)
         self.assertNotIn("Quiet", notices)
         self.assertIn("adds 1d4 to all saving throws", notices)
-        self.assertIn("sets the Strength score to", notices)
+        self.assertIn("to the Strength score, which", notices)
 
 
 class BonusTests(unittest.TestCase):

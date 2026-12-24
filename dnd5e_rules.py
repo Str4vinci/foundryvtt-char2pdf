@@ -579,6 +579,7 @@ def movement_speeds(actor: dict[str, Any], ctx: dict[str, int]) -> dict[str, int
     too_heavy = any(to_int(item["system"].get("strength")) > ctx["@abilities.str.value"] for item in armor)
     reduction = 10 if too_heavy and not ignores_armor else 0
     speeds = {}
+    ctx = {**ctx, "@attributes.movement.walk": flat_bonus(movement["speeds"].get("walk"), ctx)}
     for kind in MOVEMENT_TYPES:
         speed = flat_bonus(movement["speeds"].get(kind), ctx)
         if speed > 0:
@@ -921,6 +922,22 @@ def _collapse_scaling_variants(entries: list[dict[str, Any]]) -> list[dict[str, 
     return kept
 
 
+# Entries that importers write for every species, whatever its name.
+_SPECIES_ENTRIES = {"age", "alignment", "creature type", "darkvision", "languages", "size", "speed"}
+
+
+def _feature_type(item: dict[str, Any], class_names: set[str], species: str) -> str:
+    """The kind of a feature. Older items leave it empty, but name the class as a requirement."""
+    kind = item["system"].get("type", {}).get("value")
+    if kind:
+        return kind
+    required = re.findall(r"([^\W\d][^,;()\d]*?)\s+\d+", str(item["system"].get("requirements") or ""))
+    if any(name.casefold() in class_names for name in required):
+        return "class"
+    name = str(item.get("name", "")).casefold()
+    return "race" if name in _SPECIES_ENTRIES or (species and name == species.casefold()) else ""
+
+
 def collect_features(
     actor: dict[str, Any],
     formula_ctx: dict[str, int] | None = None,
@@ -931,9 +948,11 @@ def collect_features(
         "Class Features": [],
         "Feats": [],
     }
+    class_names = {str(item["name"]).casefold() for kind in ("class", "subclass") for item in find_items(actor, kind)}
+    species = next((str(item["name"]) for item in find_items(actor, "race")), "")
     for item in find_items(actor, "feat"):
         sys_data = item.get("system", {})
-        feature_type = sys_data.get("type", {}).get("value")
+        feature_type = _feature_type(item, class_names, species)
         full_description = compact_text(sys_data.get("description", {}).get("value", ""))
         description = first_sentence(sys_data.get("description", {}).get("value", ""))
         activity = first_activity(sys_data) or {}
