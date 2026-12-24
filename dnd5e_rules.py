@@ -774,11 +774,11 @@ def spell_slots(actor: dict[str, Any]) -> list[dict[str, Any]]:
     for level in range(1, 10):
         count = total(f"spell{level}", by_level[level - 1] if level <= len(by_level) else 0)
         if count:
-            slots.append({"key": f"l{level}", "label": f"Level {level}", "value": count})
+            slots.append({"key": f"l{level}", "label": f"Level {level}", "value": count, "level": level})
     pact_count, pact_slot = PACT_SLOTS[max(key for key in PACT_SLOTS if key <= pact_level)] if pact_level else (0, 0)
     count = total("pact", pact_count)
     if count:
-        slots.append({"key": "pact", "label": f"Pact (level {pact_slot})" if pact_slot else "Pact", "value": count})
+        slots.append({"key": "pact", "label": f"Pact (level {pact_slot})" if pact_slot else "Pact", "value": count, "level": pact_slot})
     return slots
 
 
@@ -1187,3 +1187,39 @@ def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
             "biography": compact_text(_mapping(details.get("biography")).get("value") or ""),
         },
     }
+
+
+def fightclub_actor(actor: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Prepare an actor for :func:`fightclub.to_xml`, plus what that format cannot hold.
+
+    Fight Club stores finished values, so everything Foundry leaves to be
+    calculated (maximum HP, spell slots, effects on scores) is filled in first.
+    """
+    actor, losses = prepare_actor(actor)
+    system, ctx = actor["system"], build_formula_context(actor)
+    hp = system["attributes"]["hp"]
+    hp_max = max_hit_points(actor, ctx)
+    if hp_max is None:
+        hp_max = to_int(hp.get("value"))
+        losses.append("Maximum hit points are not in this export, so the current value was used.")
+    hp["max"] = hp_max
+
+    totals = {level: 0 for level in range(1, 10)}
+    for slot in spell_slots(actor):
+        if slot["level"]:
+            totals[slot["level"]] += slot["value"]
+    system["spells"] = {f"spell{level}": {"value": count, "max": count} for level, count in totals.items()}
+    system["attributes"]["spellcasting"] = spellcasting_ability(actor, ctx)
+
+    classes = sorted(find_items(actor, "class"), key=lambda cls: -to_int(cls["system"].get("levels")))
+    if len(classes) > 1:
+        dropped = ", ".join(f"{cls['name']} {to_int(cls['system'].get('levels'))}" for cls in classes[1:])
+        losses.append(f"Only the main class ({classes[0]['name']}) was exported. Add {dropped} in the app.")
+        subclasses = find_items(actor, "subclass")
+        main = [item for item in subclasses if item["system"].get("classIdentifier") == class_identifier(classes[0])]
+        skipped = [id(item) for item in classes[1:] + (subclasses if not main else [i for i in subclasses if i not in main])]
+        actor["items"] = [item for item in actor["items"] if id(item) not in skipped]
+    experts = [label for code, label, _ability in SKILLS if to_number(_mapping(system["skills"].get(code)).get("value")) > 1]
+    if experts:
+        losses.append(f"Expertise was exported as plain proficiency: {', '.join(experts)}.")
+    return actor, losses

@@ -11,12 +11,14 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import fightclub
 import systems
-from dnd5e_rules import ABILITY_ORDER, primary_class_slug, sheet_context, slugify
+from dnd5e_formulas import ABILITY_ORDER, name_slug
+from dnd5e_rules import fightclub_actor, primary_class_slug, sheet_context
 from sheet_template import PAPER_PROFILES, render_character_sheet
 from themes import (
     HEX_COLOR_RE,
@@ -122,6 +124,27 @@ def _render_one_theme(
     return html_path
 
 
+class ActorFileError(ValueError):
+    """The input file is missing, unreadable, or not a character export."""
+
+
+def parse_actor_text(text: str, is_xml: bool = False) -> dict[str, Any]:
+    """Turn the text of an export (Foundry JSON or Fight Club XML) into an actor dict."""
+    text = text.removeprefix("\ufeff")  # some editors save a byte-order mark
+    if is_xml or fightclub.looks_like_fightclub(text):
+        try:
+            return fightclub.parse_actor(text)
+        except fightclub.FightClubParseError as exc:
+            raise ActorFileError(str(exc)) from exc
+    try:
+        actor = json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ActorFileError(f"That file is not valid JSON or Fight Club XML: {exc}") from exc
+    if not isinstance(actor, dict):
+        raise ActorFileError("Expected a Foundry actor JSON object or Fight Club XML.")
+    return actor
+
+
 def load_actor_file(actor_path: Path) -> dict[str, Any]:
     """Read an actor export into a Foundry-shaped actor dict.
 
@@ -129,10 +152,13 @@ def load_actor_file(actor_path: Path) -> dict[str, Any]:
     exports (``.xml`` extension or a ``<pc>`` root). XML is converted up front so
     the rest of the pipeline only ever sees a Foundry-shaped dnd5e actor dict.
     """
-    text = actor_path.read_text(encoding="utf-8")
-    if actor_path.suffix.lower() == ".xml" or fightclub.looks_like_fightclub(text):
-        return fightclub.parse_actor(text)
-    return json.loads(text)
+    try:
+        text = actor_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ActorFileError(f"Could not read {actor_path}: {exc.strerror or exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ActorFileError(f"{actor_path} is not a UTF-8 text file.") from exc
+    return parse_actor_text(text, is_xml=actor_path.suffix.lower() == ".xml")
 
 
 def write_output(
@@ -144,11 +170,14 @@ def write_output(
     include_footer: bool = True,
     paper: str = "a4",
     system: str | None = None,
+    descriptions: bool = False,
 ) -> list[Path]:
     actor = load_actor_file(actor_path)
     adapter = systems.detect_adapter(actor, forced=system)
-    context = adapter.build_context(actor)
-    sheet_id = slugify(actor.get("name", actor_path.stem))
+    context = {**adapter.build_context(actor), "include_descriptions": descriptions}
+    for notice in context.get("notices", []):
+        print(f"note: {notice}", file=sys.stderr)
+    sheet_id = name_slug(actor.get("name") or actor_path.stem)
 
     if all_themes:
         return [
@@ -246,37 +275,55 @@ PDF_EXPORT_TIMEOUT_SECONDS = 120
 
 
 def render_pdf(html_path: Path, pdf_path: Path, browser: str, mode: str | None = None) -> None:
+    """Print a sheet to ``pdf_path``. Raises :class:`PdfExportError` unless a PDF really was written."""
     target_uri = html_path.resolve().as_uri()
     if mode:
         target_uri += f"?theme={mode}"
-    command = [
-        browser,
-        "--headless",
-        "--disable-gpu",
-        # Kept for compatibility (root/container runs need it); the sheet is
-        # self-contained, and file:// access stays locked down below.
-        "--no-sandbox",
-        "--virtual-time-budget=1500",
-        "--no-pdf-header-footer",
-        f"--print-to-pdf={pdf_path}",
-        target_uri,
-    ]
+    name = Path(browser).name
+    # Print beside the target and move into place, so an old PDF from an earlier
+    # run can neither pass for a new one nor be lost to a failed one.
+    partial = pdf_path.with_name(f"{pdf_path.stem}.partial.pdf")
+    partial.unlink(missing_ok=True)
     try:
-        result = subprocess.run(command, check=False, capture_output=True, text=True,
-                                timeout=PDF_EXPORT_TIMEOUT_SECONDS)
+        # A profile of its own: with the everyday one, a browser that is already
+        # open may take the job over and exit without printing, and edits saved
+        # in that browser would end up in the PDF.
+        with tempfile.TemporaryDirectory(prefix="char2pdf-", ignore_cleanup_errors=True) as profile:
+            command = [
+                browser,
+                "--headless",
+                "--disable-gpu",
+                # Kept for compatibility (root/container runs need it); the sheet is
+                # self-contained, and file:// access stays locked down below.
+                "--no-sandbox",
+                "--no-first-run",
+                f"--user-data-dir={profile}",
+                "--virtual-time-budget=1500",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={partial.resolve()}",
+                target_uri,
+            ]
+            result = subprocess.run(command, check=False, capture_output=True, text=True, errors="replace",
+                                    timeout=PDF_EXPORT_TIMEOUT_SECONDS)
+        detail = _log_tail(result.stderr)
+        if result.returncode != 0:
+            raise PdfExportError(
+                f"{name} exited with status {result.returncode} while printing." + (f" {detail}" if detail else "")
+            )
+        if not partial.is_file() or partial.stat().st_size == 0:
+            raise PdfExportError(f"{name} finished without writing a PDF." + (f" {detail}" if detail else ""))
+        partial.replace(pdf_path)
     except subprocess.TimeoutExpired as exc:
         stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
         detail = _log_tail(stderr)
         raise PdfExportError(
-            f"{Path(browser).name} did not finish printing within "
+            f"{name} did not finish printing within "
             f"{PDF_EXPORT_TIMEOUT_SECONDS}s." + (f" {detail}" if detail else "")
         ) from exc
-    if result.returncode != 0:
-        detail = _log_tail(result.stderr)
-        raise PdfExportError(
-            f"{Path(browser).name} exited with status {result.returncode} while printing."
-            + (f" {detail}" if detail else "")
-        )
+    except OSError as exc:
+        raise PdfExportError(f"Could not run {browser}: {exc.strerror or exc}") from exc
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def parse_theme_arg(value: str) -> str:
@@ -323,6 +370,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pdf", action="store_true", help="Also generate a PDF using local Chromium")
     parser.add_argument("--chromium", help="Explicit Chromium executable path")
     parser.add_argument("--print-browser", dest="chromium", help="Explicit Chromium-compatible browser path for PDF export")
+    parser.add_argument("--descriptions", action="store_true", help="Add pages with the text of features and spells")
     parser.add_argument("--no-footer", action="store_true", help="Do not include the attribution/disclaimer footer")
     parser.add_argument("--serve", action="store_true", help="Launch the local web UI in your browser instead of generating from the CLI")
     parser.add_argument("--port", type=int, default=8765, help="Port for --serve (default: 8765)")
@@ -334,6 +382,21 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def export_fightclub(actor_path: Path, output_dir: Path, system: str | None = None) -> int:
+    """Write the character as Fight Club XML, and say what that format cannot hold."""
+    actor = load_actor_file(actor_path)
+    adapter = systems.detect_adapter(actor, forced=system)
+    if adapter.system_id != "dnd5e":
+        raise ActorFileError("Only dnd5e characters can be converted to Fight Club XML.")
+    prepared, losses = fightclub_actor(actor)
+    xml_path = output_dir / f"{name_slug(actor.get('name') or actor_path.stem)}.xml"
+    xml_path.write_text(fightclub.to_xml(prepared), encoding="utf-8")
+    print(f"Fight Club XML written to {xml_path}")
+    for loss in losses:
+        print(f"note: {loss}", file=sys.stderr)
+    return 0
+
+
 def main() -> int:
     args = parse_args()
     if args.serve:
@@ -341,18 +404,9 @@ def main() -> int:
         return webui.run(port=args.port, output_dir=args.output_dir, open_browser=not args.no_browser)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.to_fightclub:
-        try:
-            actor = load_actor_file(args.actor_json)
-        except fightclub.FightClubParseError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        xml_path = args.output_dir / f"{slugify(actor.get('name', args.actor_json.stem))}.xml"
-        xml_path.write_text(fightclub.to_xml(actor), encoding="utf-8")
-        print(f"Fight Club XML written to {xml_path}")
-        return 0
-
     try:
+        if args.to_fightclub:
+            return export_fightclub(args.actor_json, args.output_dir, args.system)
         html_paths = write_output(
             args.actor_json,
             args.output_dir,
@@ -362,8 +416,9 @@ def main() -> int:
             include_footer=not args.no_footer,
             paper=args.paper,
             system=args.system,
+            descriptions=args.descriptions,
         )
-    except systems.UnsupportedSystemError as exc:
+    except (ActorFileError, systems.UnsupportedSystemError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     for path in html_paths:

@@ -1,7 +1,10 @@
+import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -172,19 +175,38 @@ class NullFieldRobustnessTests(unittest.TestCase):
 
 
 class PdfExportTests(unittest.TestCase):
+    @staticmethod
+    def _printing_browser(command, **kwargs):
+        target = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--print-to-pdf="))
+        Path(target).write_bytes(b"%PDF-1.4 new")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
     def test_export_command_is_locked_down_and_timeout_bounded(self) -> None:
-        recorded = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "sheet.pdf"
+            with mock.patch.object(sheet.subprocess, "run", side_effect=self._printing_browser) as run:
+                sheet.render_pdf(Path("sheet.html"), pdf, "chrome", mode="dark")
+            self.assertEqual([path.name for path in Path(tmp).iterdir()], ["sheet.pdf"])
 
-        def fake_run(command, **kwargs):
-            recorded["command"] = list(command)
-            recorded["timeout"] = kwargs.get("timeout")
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        command = run.call_args.args[0]
+        self.assertNotIn("--allow-file-access-from-files", command)
+        self.assertTrue(any(arg.startswith("--user-data-dir=") for arg in command))
+        self.assertEqual(run.call_args.kwargs["timeout"], sheet.PDF_EXPORT_TIMEOUT_SECONDS)
 
-        with mock.patch.object(sheet.subprocess, "run", fake_run):
-            sheet.render_pdf(Path("sheet.html"), Path("sheet.pdf"), "chrome", mode="dark")
+    def test_browser_that_writes_nothing_is_a_failure_and_keeps_the_old_pdf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "sheet.pdf"
+            pdf.write_bytes(b"old")
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            with mock.patch.object(sheet.subprocess, "run", return_value=done):
+                with self.assertRaisesRegex(sheet.PdfExportError, "without writing a PDF"):
+                    sheet.render_pdf(Path("sheet.html"), pdf, "chrome")
+            self.assertEqual(pdf.read_bytes(), b"old")
 
-        self.assertNotIn("--allow-file-access-from-files", recorded["command"])
-        self.assertEqual(recorded["timeout"], sheet.PDF_EXPORT_TIMEOUT_SECONDS)
+    def test_missing_browser_is_a_clean_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(sheet.PdfExportError, "Could not run"):
+                sheet.render_pdf(Path("sheet.html"), Path(tmp) / "sheet.pdf", str(Path(tmp) / "no-such-browser"))
 
     def test_browser_failure_raises_with_stderr_tail(self) -> None:
         def fake_run(command, **kwargs):
@@ -204,6 +226,53 @@ class PdfExportTests(unittest.TestCase):
             with self.assertRaises(sheet.PdfExportError) as ctx:
                 sheet.render_pdf(Path("sheet.html"), Path("sheet.pdf"), "chrome")
         self.assertIn("did not finish printing", str(ctx.exception))
+
+
+class CommandLineTests(unittest.TestCase):
+    def run_main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["char2pdf", *argv]), redirect_stdout(out), redirect_stderr(err):
+            code = sheet.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_bad_input_files_give_one_clear_line(self) -> None:
+        cases = {"bad.json": b"{bad", "bad.xml": b"<pc><x/></pc>", "list.json": b"[]", "binary.json": b"\xff\xfe\x00", "gone.json": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, content in cases.items():
+                with self.subTest(name):
+                    path = Path(tmp) / name
+                    if content is not None:
+                        path.write_bytes(content)
+                    code, _out, err = self.run_main(str(path), "--output-dir", tmp)
+                    self.assertEqual(code, 2)
+                    self.assertRegex(err, r"\Aerror: [^\n]+\n\Z")
+
+    def test_byte_order_mark_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "actor.json"
+            path.write_text(json.dumps(MINIMAL_ACTOR), encoding="utf-8-sig")
+            self.assertEqual(self.run_main(str(path), "--output-dir", tmp)[0], 0)
+
+    def test_names_in_other_scripts_get_their_own_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "actor.json"
+            for name in ("Ярослав", "小林", "Élan Vital", "🐉"):
+                path.write_text(json.dumps({**MINIMAL_ACTOR, "name": name}), encoding="utf-8")
+                self.assertEqual(self.run_main(str(path), "--output-dir", tmp, "--theme", "ledger")[0], 0)
+            names = {file.name.removesuffix("-character-sheet-ledger.html") for file in Path(tmp).glob("*.html")}
+        self.assertEqual(len(names), 4)
+        self.assertLessEqual({"ярослав", "小林", "elan-vital"}, names)
+
+    def test_fightclub_export_checks_the_system_and_reports_losses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "actor.json"
+            path.write_text(json.dumps({"name": "P", "_stats": {"systemId": "pf2e"}, "system": {}}))
+            self.assertEqual(self.run_main(str(path), "--to-fightclub", "--output-dir", tmp)[0], 2)
+            wizard = {"name": "Wizard", "type": "class", "system": {"levels": 9}}
+            path.write_text(json.dumps({**MINIMAL_ACTOR, "items": [*MINIMAL_ACTOR["items"], wizard]}))
+            code, _out, err = self.run_main(str(path), "--to-fightclub", "--output-dir", tmp)
+            self.assertEqual(code, 0)
+            self.assertIn("Only the main class (Wizard) was exported. Add Cleric 3", err)
 
 
 if __name__ == "__main__":

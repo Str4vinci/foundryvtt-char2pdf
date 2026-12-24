@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import math
 import re
+import unicodedata
 from typing import Any
 
 ABILITY_ORDER = ["str", "dex", "con", "int", "wis", "cha"]
@@ -13,6 +15,25 @@ ABILITY_ORDER = ["str", "dex", "con", "int", "wis", "cha"]
 def slugify(value: str) -> str:
     value = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
     return value or "character"
+
+
+def name_slug(name: str) -> str:
+    """File name and storage id for a character name, in any script.
+
+    Latin letters lose their accents; other scripts are kept, because turning
+    every Cyrillic or Japanese name into the same placeholder made different
+    characters overwrite each other's files.
+    """
+    letters = []
+    for char in str(name).casefold():
+        plain = unicodedata.normalize("NFKD", char)
+        letters.append(plain[0] if plain[0].isascii() else char)
+    kept = "".join(char if char.isalnum() or unicodedata.category(char).startswith("M") else "-" for char in letters)
+    slug = re.sub(r"-{2,}", "-", kept).strip("-")[:60].strip("-")
+    if slug:
+        return slug
+    digest = hashlib.sha256(str(name).encode("utf-8", "replace")).hexdigest()[:6]
+    return f"character-{digest}" if str(name).strip() else "character"
 
 
 def to_number(value: Any, default: float = 0) -> float:
