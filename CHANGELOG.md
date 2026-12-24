@@ -105,6 +105,15 @@ Foundry once.
 - New `--descriptions` flag (a checkbox in the web UI) adds pages with the text
   of features and spells.
 
+### At the table
+
+- Hit points have a bar and Damage and Heal buttons on screen. Damage uses up
+  temporary hit points first, and healing stops at the maximum.
+- Animations for marks, hit points and the color mode switch, chosen in the
+  toolbar: Quiet (the default), Arcane, Tabletop, Ember, Runes, Clockwork or Off.
+  They start at Off if the computer asks for reduced motion, and never affect
+  printing.
+
 ### Saved edits
 
 - When a character is exported again, changed numbers replace older edits. Edited

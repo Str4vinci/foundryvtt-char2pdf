@@ -72,6 +72,14 @@ To add a typeface or refresh the set, edit `FAMILIES` in `tools/fetch_fonts.py` 
 
 Every generated HTML sheet also includes an in-browser theme toggle that cycles `light` → `dark` → `mono` regardless of the initial mode.
 
+## Animations
+
+The toolbar of an HTML sheet has an **Animations** menu: Quiet (the default), Arcane, Tabletop, Ember, Runes, Clockwork, or Off. It sets how marks, hit points and the color mode switch move. The choice is saved per character. If your system asks for reduced motion, a sheet starts at Off. Printing and PDFs are never animated.
+
+<p align="center">
+  <img src="docs/screenshots/animations.webp" alt="The six animation styles, one after the other, on a sample sheet" width="840">
+</p>
+
 ## Requirements
 
 - Python `3.10+`. Older Python versions are not supported because the generator uses modern type-hint syntax.

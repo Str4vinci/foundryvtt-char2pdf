@@ -17,6 +17,7 @@ from dnd5e_rules import (
     is_spendable_resource,
     signed,
 )
+from sheet_motion import MOTION_CSS, motion_control, motion_script
 from themes import (
     THEMES,
     _sheet_palette_css,
@@ -643,6 +644,14 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
                 <span class="dnd-layout-label">Max</span>
                 {field(data["hp_max"], "dnd-layout-hp-max", "dnd-layout-input", numeric=True)}
               </label>
+            </div>
+            <div class="dnd-layout-hp-tools screen-only">
+              <div class="dnd-layout-hp-bar"><i></i></div>
+              <div class="dnd-layout-hp-actions">
+                <input type="text" inputmode="numeric" value="1" aria-label="Hit points to remove or restore">
+                <button type="button" data-hp="damage">Damage</button>
+                <button type="button" data-hp="heal">Heal</button>
+              </div>
             </div>
           </section>
 
@@ -2352,9 +2361,11 @@ def _sheet_theme_script(sheet_id: str, style: str, initial_theme: str | None = N
       btn?.addEventListener("click", () => {{
         const current = document.body.getAttribute("data-theme");
         const next = themes[(themes.indexOf(current) + 1 + themes.length) % themes.length];
-        document.body.setAttribute("data-theme", next);
+        window.sheetSwitch(() => {{
+          document.body.setAttribute("data-theme", next);
+          syncLabel();
+        }}, btn);
         localStorage.setItem(key, next);
-        syncLabel();
       }});
     }})();
     """
@@ -2387,12 +2398,13 @@ def render_character_sheet(
     fonts = embedded_font_css(style, palette_decoration)
     if paper == "letter":
         overrides += LETTER_PRINT_CSS
-    html = html.replace("</style>", overrides + fonts + "\n</style>", 1)
+    html = html.replace("</style>", overrides + MOTION_CSS + fonts + "\n</style>", 1)
 
     toggle_btn = '<button type="button" id="print-sheet">Print / Save PDF</button>'
     new_btns = (
         '<button type="button" id="print-sheet">Print / Save PDF</button>'
         '\n          <button type="button" id="theme-sheet" class="secondary">☾ Dark</button>'
+        f"\n          {motion_control()}"
     )
     html = html.replace(toggle_btn, new_btns, 1)
 
@@ -2406,6 +2418,6 @@ def render_character_sheet(
         html = html.replace("\n    <script>", f"\n    {footer_html}\n    <script>", 1)
 
     theme_js = _sheet_theme_script(sheet_id, style, initial_theme=initial_theme)
-    html = html.replace("</body>", f"<script>{theme_js}</script>\n  </body>", 1)
+    html = html.replace("</body>", f"<script>{motion_script(sheet_id)}</script>\n    <script>{theme_js}</script>\n  </body>", 1)
 
     return html
