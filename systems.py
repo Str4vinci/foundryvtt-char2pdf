@@ -6,7 +6,8 @@ which Foundry game system an actor export came from and how to look up the
 adapter that understands that system's schema — but it contains no knowledge of
 any specific system (no D&D, no Pathfinder, ...). System-specific code lives in
 its own adapter (today only ``dnd5e``, implemented in
-``generate_character_sheet.py``) and registers itself here.
+``generate_character_sheet.py``, on top of ``dnd5e_rules.py`` and
+``sheet_template.py``) and registers itself here.
 
 A ``SystemAdapter`` is responsible only for turning a system's actor schema into
 a render-ready context and rendering that context into a themed sheet. Everything

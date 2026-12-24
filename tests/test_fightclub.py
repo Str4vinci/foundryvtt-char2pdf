@@ -2,9 +2,12 @@ import copy
 import unittest
 from pathlib import Path
 
+from actors import make_actor, make_armor, make_caster, make_class, make_item
+
 import fightclub
 import generate_character_sheet  # noqa: F401 -- importing registers Dnd5eAdapter
 import systems
+from dnd5e_rules import fightclub_actor, sheet_context
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fightclub_sample.xml"
 
@@ -197,6 +200,42 @@ class FightClubExportTests(unittest.TestCase):
             theme_palette=None, palette_decoration=None, include_footer=True, paper="a4",
         )
         self.assertIn("Test Cleric", html)
+
+
+class FoundryToFightClubTests(unittest.TestCase):
+    """Foundry leaves values out of its exports; the XML has to carry them."""
+
+    def convert(self, actor: dict) -> tuple[dict, str, list[str]]:
+        prepared, losses = fightclub_actor(actor)
+        xml = fightclub.to_xml(prepared)
+        return fightclub.parse_actor(xml), xml, losses
+
+    def test_calculated_hit_points_and_slots(self) -> None:
+        levels = [{"type": "HitPoints", "value": {"1": "max", "2": "avg"}}]
+        warlock = make_caster("Warlock", 2, "pact", "cha", advancement=levels)
+        _back, xml, _losses = self.convert(make_actor(classes=[warlock]))
+        self.assertIn("<hpMax>17</hpMax>", xml)
+        self.assertIn("<slots>0,2,0,0,0,0,0,0,0,0,</slots>", xml)
+        self.assertIn("<spellAbility>5</spellAbility>", xml)
+
+    def test_quantities_and_every_coin_survive(self) -> None:
+        actor = make_actor(make_item("loot", "Arrows", quantity=20), currency={"pp": 1, "gp": 2, "ep": 1, "sp": 3, "cp": 4})
+        back, xml, _losses = self.convert(actor)
+        self.assertIn("<money>12.84</money>", xml)
+        self.assertEqual(back["system"]["currency"], {"gp": 12, "sp": 8, "cp": 4})
+        arrows = next(item for item in back["items"] if item["name"] == "Arrows")
+        self.assertEqual(arrows["system"]["quantity"], 20)
+
+    def test_only_real_shields_give_armor_class(self) -> None:
+        back, _xml, _losses = self.convert(make_actor(make_armor("Brooch of Shielding", "trinket")))
+        self.assertEqual(sheet_context(back)["ac"], 13)
+        back, _xml, _losses = self.convert(make_actor(make_armor("Shield", "shield", 2)))
+        self.assertEqual(sheet_context(back)["ac"], 15)
+
+    def test_multiclass_exports_the_main_class_and_says_so(self) -> None:
+        back, _xml, losses = self.convert(make_actor(classes=[make_class("Fighter", 1, 10), make_class("Wizard", 9, 6)]))
+        self.assertEqual(sheet_context(back)["class_line"], "Wizard 9")
+        self.assertTrue(any("Fighter 1" in loss for loss in losses))
 
 
 if __name__ == "__main__":

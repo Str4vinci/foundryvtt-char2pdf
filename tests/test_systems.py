@@ -7,7 +7,9 @@ from pathlib import Path
 from test_smoke import MINIMAL_ACTOR
 
 import generate_character_sheet as gen
+import sheet_template
 import systems
+import themes
 
 # A deliberately non-dnd5e actor: a plausible Pathfinder 2e-shaped export whose
 # ability block does not carry the dnd5e str/dex/con/int/wis/cha fingerprint.
@@ -136,14 +138,14 @@ class AdapterContractTests(unittest.TestCase):
         # The adapter must not alter output versus the shared render path.
         adapter = gen.DND5E_ADAPTER
         context = adapter.build_context(MINIMAL_ACTOR)
-        entry = gen.THEMES["ledger"]
-        palette = gen.build_theme_palette(entry)
+        entry = themes.THEMES["ledger"]
+        palette = themes.build_theme_palette(entry)
         via_adapter = adapter.render(
             context, "sheet", style=entry["base"], initial_theme=None,
             theme_palette=palette, palette_decoration=entry.get("decoration"),
             include_footer=True, paper="a4",
         )
-        via_shared = gen.render_character_sheet(
+        via_shared = sheet_template.render_character_sheet(
             context, "sheet", style=entry["base"], initial_theme=None,
             theme_palette=palette, palette_decoration=entry.get("decoration"),
             include_footer=True, paper="a4",

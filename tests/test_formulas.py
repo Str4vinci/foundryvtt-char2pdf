@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import dnd5e_rules
 import generate_character_sheet as sheet
 
 
@@ -10,38 +11,38 @@ class ResolveFormulaTests(unittest.TestCase):
     def test_glued_subtraction_after_reference(self) -> None:
         # Foundry writes "@abilities.int.mod-1" without spaces; the "-1" is
         # arithmetic, not part of the reference name.
-        self.assertEqual(sheet.resolve_formula("@abilities.int.mod-1", {"@abilities.int.mod": 3}), 2)
-        self.assertEqual(sheet.resolve_formula("@prof-1", {"@prof": 2}), 1)
+        self.assertEqual(dnd5e_rules.resolve_formula("@abilities.int.mod-1", {"@abilities.int.mod": 3}), 2)
+        self.assertEqual(dnd5e_rules.resolve_formula("@prof-1", {"@prof": 2}), 1)
 
     def test_spaced_subtraction_still_works(self) -> None:
-        self.assertEqual(sheet.resolve_formula("@abilities.int.mod - 1", {"@abilities.int.mod": 3}), 2)
+        self.assertEqual(dnd5e_rules.resolve_formula("@abilities.int.mod - 1", {"@abilities.int.mod": 3}), 2)
 
     def test_hyphenated_references_are_not_split(self) -> None:
         self.assertEqual(
-            sheet.resolve_formula("@scale.bard.inspiration", {"@scale.bard.inspiration": 5}),
+            dnd5e_rules.resolve_formula("@scale.bard.inspiration", {"@scale.bard.inspiration": 5}),
             5,
         )
         self.assertEqual(
-            sheet.resolve_formula("@scale.x.my-feature-1", {"@scale.x.my-feature-1": 4}),
+            dnd5e_rules.resolve_formula("@scale.x.my-feature-1", {"@scale.x.my-feature-1": 4}),
             4,
         )
         self.assertEqual(
-            sheet.resolve_formula("@scale.x.my-feature-1", {"@scale.x.my-feature": 4}),
+            dnd5e_rules.resolve_formula("@scale.x.my-feature-1", {"@scale.x.my-feature": 4}),
             3,
         )
 
     def test_unknown_reference_resolves_to_zero(self) -> None:
-        self.assertEqual(sheet.resolve_formula("@nope.mod-1", {}), 0)
+        self.assertEqual(dnd5e_rules.resolve_formula("@nope.mod-1", {}), 0)
 
     def test_malformed_numbers_do_not_crash(self) -> None:
         for bad in ("--5", "-x", "1e400"):
             with self.subTest(formula=bad):
-                self.assertEqual(sheet.resolve_formula(bad, {}), 0)
+                self.assertEqual(dnd5e_rules.resolve_formula(bad, {}), 0)
 
     def test_negative_and_large_integers_are_preserved(self) -> None:
-        self.assertEqual(sheet.resolve_formula("-5", {}), -5)
+        self.assertEqual(dnd5e_rules.resolve_formula("-5", {}), -5)
         big = "9" * 40
-        self.assertEqual(sheet.resolve_formula(big, {}), int(big))
+        self.assertEqual(dnd5e_rules.resolve_formula(big, {}), int(big))
 
 
 HOMEBREW_ACTOR = {

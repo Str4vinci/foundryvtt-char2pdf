@@ -6,7 +6,7 @@ target-version = "py310"
 [lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 ignore = [
-    # Template literals in generate_character_sheet.py are kept as authored.
+    # Template literals in sheet_template.py are kept as authored.
     "E501",
 ]
 

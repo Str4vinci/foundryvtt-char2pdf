@@ -6,7 +6,7 @@ Current support is for Foundry's `dnd5e` system, including D&D 2024-style charac
 
 It also reads and writes **Lion's Den "Fight Club 5e" / "Game Master 5" XML** (the format those mobile apps use). Fight Club characters are D&D 5e too, so they render through the same engine — every theme, color mode, paper size, and the web UI work identically — and any character can be converted back out to Fight Club XML with `--to-fightclub`. See [Fight Club 5e XML](#fight-club-5e-xml).
 
-Current release: `v0.4.0` — see the [changelog](CHANGELOG.md) for what changed in each release.
+Current release: `v0.5.0` — see the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## Screenshots
 
@@ -97,7 +97,7 @@ This starts a small local server (bound to `127.0.0.1`, nothing exposed to your 
 
 ## Windows executable
 
-Run the `Windows EXE` GitHub Actions workflow, download and unzip the `char2pdf-windows-exe` artifact, and double-click `char2pdf.exe`. It starts the same web UI as `--serve` and writes sheets to an `output/` folder beside the executable (PDF export still needs a Chromium-compatible browser installed). To build locally on Windows:
+Download `char2pdf.exe` from the [latest release](https://github.com/Str4vinci/foundryvtt-char2pdf/releases/latest) (`v0.5.0` or later) and double-click it. For an unreleased version, run the `Windows EXE` GitHub Actions workflow and unzip its `char2pdf-windows-exe` artifact. It starts the same web UI as `--serve` and writes sheets to an `output/` folder beside the executable (PDF export still needs a Chromium-compatible browser installed). To build locally on Windows:
 
 ```bash
 python -m pip install -r requirements-build.txt
@@ -121,6 +121,7 @@ This writes an HTML sheet — themed to the actor's class — into `output/`. Co
 | `--mode light\|dark\|mono` | Initial color mode (`mono` is tuned for grayscale printing) |
 | `--paper a4\|letter` | Page size (default: `a4`) |
 | `--all-themes` | Render one HTML per registered theme |
+| `--descriptions` | Add pages with the text of features and spells |
 | `--no-footer` | Omit the attribution/disclaimer footer |
 | `--system dnd5e` | Force the game system instead of auto-detecting |
 | `--print-browser PATH` | Use a specific browser for PDF export |
@@ -154,12 +155,17 @@ This is a best-effort conversion — the target format cannot represent everythi
 
 - Final ability scores are written as the base scores with no racial/ASI modifiers, so the totals display correctly without double-counting.
 - **Weapon damage** is not written (the format has no field for it), items are **not marked equipped**, and features are exported as plain-text entries.
+- Only the **highest-level class** of a multiclass character is written. Add the others in the app.
+- **Expertise** becomes plain proficiency.
+- **Coins** become one amount in gold pieces, and stack sizes go into the item name, as in `Arrows (x20)`. Importing the file here reads both back.
+
+The converter prints a `note:` line for each class or expertise it had to simplify. Only `dnd5e` characters can be converted.
 
 Verify the imported character in the app before relying on it.
 
 ## Tests
 
-Run the smoke tests with:
+Run the tests with:
 
 ```bash
 python3 -m unittest discover -s tests
@@ -169,7 +175,8 @@ python3 -m unittest discover -s tests
 
 - Output filenames are derived from the actor name in the export.
 - HTML sheets include editable trackers and notes stored in browser `localStorage`, and the PDF is rendered from that same HTML (opening the HTML and using Print produces the same layout).
-- Exports do not always include every derived value, so the script computes core values such as proficiency bonus, skill bonuses, AC, initiative, and spell save DC from the actor data.
+- Exports hold what you entered in Foundry, not what Foundry calculates from it. The script works out armor class, hit points, spell slots, attacks and the other derived values itself, including active effects. Anything it cannot work out is listed above the sheet on screen, in the web UI, and as `note:` lines in the terminal. These lists are not printed, so read them before you print.
+- If you regenerate a character, changed numbers replace the edits you saved in the browser. For edited text, the sheet asks which version to keep.
 
 ## Roadmap
 
@@ -192,7 +199,7 @@ Issues and pull requests are welcome.
 - Add a `CHANGELOG.md` entry under `## [Unreleased]` for anything users would notice.
 - When fixing a rendering bug, include a sanitized actor JSON (or a minimal repro) that triggers it.
 - Do not commit private actor exports, generated `output/`, or third-party copyrighted artwork.
-- New themes should add an entry to `THEMES` in `generate_character_sheet.py` with a full `light` and `dark` palette (via `_light(...)` / `_dark(...)`), plus a `PALETTE_DECORATIONS` entry for fonts and decoration. `tests/test_themes.py` checks contrast automatically. If the theme uses a new typeface, add it to `tools/fetch_fonts.py` (open licenses only) and commit the fetched files.
+- New themes should add an entry to `THEMES` in `themes.py` with a full `light` and `dark` palette (via `_light(...)` / `_dark(...)`), plus a `PALETTE_DECORATIONS` entry for fonts and decoration. `tests/test_themes.py` checks contrast automatically. If the theme uses a new typeface, add it to `tools/fetch_fonts.py` (open licenses only) and commit the fetched files.
 - New class emblems go in `emblems.py`: a 24×24 line drawing that uses `currentColor`, so it follows the theme accent and mono mode.
 - New TTRPG-system support should live behind the system-adapter boundary so the existing `dnd5e` path is not regressed. See [Adding a new game system](#adding-a-new-game-system).
 

@@ -186,7 +186,7 @@ def _reconstruct_abilities(char: ET.Element) -> dict[str, int]:
 # --------------------------------------------------------------------------- #
 def _proficiency_codes(char: ET.Element) -> list[int]:
     codes: list[int] = []
-    for scope in (char.find("background"), char.find("class"), char.find("race")):
+    for scope in (char.find("background"), *char.findall("class"), char.find("race")):
         if scope is None:
             continue
         for prof in scope.findall("proficiency"):
@@ -235,13 +235,28 @@ def _armor_category(base_ac: int) -> tuple[str, int | None]:
     return "heavy", 0
 
 
+# "Shield", "+1 Shield", "Shield of Missile Attraction", but not "Brooch of
+# Shielding". Only a plain name is trusted when the export gives no AC.
+_SHIELD_WORD = re.compile(r"\bshield\b", re.IGNORECASE)
+_PLAIN_SHIELD = re.compile(r"\s*(\+\d\s+)?shield(\s*[,(]?\s*\+\d\)?)?\s*", re.IGNORECASE)
+
+# The exporter keeps stack sizes in the item name, for want of a known field.
+_QUANTITY_SUFFIX = re.compile(r"\s*\(x(\d+)\)$")
+
+
+def _split_quantity(name: str) -> tuple[str, int]:
+    match = _QUANTITY_SUFFIX.search(name)
+    return (name[:match.start()], int(match.group(1))) if match else (name, 1)
+
+
 def _build_inventory_items(char: ET.Element) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
 
     def add_generic(el: ET.Element) -> None:
-        name = _child_text(el, "name")
+        name, quantity = _split_quantity(_child_text(el, "name"))
         if not name:
             return
+        quantity = _int(_child_text(el, "quantity"), quantity)
         item_type = _child_text(el, "type")
         ac = _int(_child_text(el, "ac"), -1)
         text = _child_text(el, "text")
@@ -249,7 +264,7 @@ def _build_inventory_items(char: ET.Element) -> list[dict[str, Any]]:
         value = _child_text(el, "value")
         sys: dict[str, Any] = {
             "description": {"value": text},
-            "quantity": 1,
+            "quantity": quantity,
         }
         if weight:
             try:
@@ -262,7 +277,9 @@ def _build_inventory_items(char: ET.Element) -> list[dict[str, Any]]:
             except ValueError:
                 pass
 
-        is_shield = "shield" in name.lower()
+        is_shield = bool(
+            _PLAIN_SHIELD.fullmatch(name) or (item_type == _ARMOR_TYPE and _SHIELD_WORD.search(name) and ac < 10)
+        )
         if item_type == _ARMOR_TYPE and ac > 0 and not is_shield:
             kind, dex_cap = _armor_category(ac)
             sys["equipped"] = True
@@ -292,11 +309,8 @@ def _build_inventory_items(char: ET.Element) -> list[dict[str, Any]]:
 # Spells
 # --------------------------------------------------------------------------- #
 def _build_spell_items(char: ET.Element) -> list[dict[str, Any]]:
-    cls = char.find("class")
     spells: list[dict[str, Any]] = []
-    scopes = [char]
-    if cls is not None:
-        scopes.append(cls)
+    scopes = [char, *char.findall("class")]
     seen: set[tuple[str, int]] = set()
     for scope in scopes:
         for sp in scope.findall("spell"):
@@ -344,10 +358,7 @@ def _build_spell_slots(char: ET.Element) -> dict[str, Any]:
 def _tracker_uses(char: ET.Element) -> dict[str, dict[str, int]]:
     """Map a feature slug -> its usage counts from class ``<tracker>`` elements."""
     uses: dict[str, dict[str, int]] = {}
-    cls = char.find("class")
-    if cls is None:
-        return uses
-    for tracker in cls.findall("tracker"):
+    for tracker in char.findall("class/tracker"):
         label = _child_text(tracker, "label")
         if not label:
             continue
@@ -384,7 +395,8 @@ def _build_feature_items(char: ET.Element) -> list[dict[str, Any]]:
             features.append({"type": "feat", "name": name, "system": system})
 
     add_feats(char.find("race"), "race")
-    add_feats(char.find("class"), "class")
+    for cls in char.findall("class"):
+        add_feats(cls, "class")
     add_feats(char.find("background"), "background")
     # Character-level feats (e.g. Fey Touched, Telekinetic).
     for feat in char.findall("feat"):
@@ -406,6 +418,16 @@ def _build_feature_items(char: ET.Element) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 # Top-level assembly
 # --------------------------------------------------------------------------- #
+def _coins(money: str) -> dict[str, int]:
+    """Split Fight Club's single amount in gold pieces into coins."""
+    try:
+        copper = round(float(money) * 100)
+    except (ValueError, OverflowError):
+        return {}
+    coins = {"gp": copper // 100, "sp": copper % 100 // 10, "cp": copper % 10}
+    return {coin: count for coin, count in coins.items() if count > 0}
+
+
 _DTD_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
@@ -445,15 +467,16 @@ def parse_actor(xml_text: str) -> dict[str, Any]:
         for code, ability in SKILLS
     }
 
-    cls = char.find("class")
-    class_name = _child_text(cls, "name", "Adventurer") if cls is not None else "Adventurer"
-    class_level = _int(_child_text(cls, "level"), 1) if cls is not None else 1
-
     items: list[dict[str, Any]] = []
-    class_system: dict[str, Any] = {"levels": class_level, "identifier": _slugify(class_name)}
-    if cast_ability:
-        class_system["spellcasting"] = {"ability": cast_ability}
-    items.append({"type": "class", "name": class_name, "system": class_system})
+    for cls in char.findall("class") or [ET.Element("class")]:
+        class_name = _child_text(cls, "name") or "Adventurer"
+        class_system: dict[str, Any] = {
+            "levels": _int(_child_text(cls, "level"), 1),
+            "identifier": _slugify(class_name),
+        }
+        if cast_ability and cls is char.find("class"):
+            class_system["spellcasting"] = {"ability": cast_ability}
+        items.append({"type": "class", "name": class_name, "system": class_system})
 
     race = char.find("race")
     if race is not None:
@@ -477,10 +500,7 @@ def parse_actor(xml_text: str) -> dict[str, Any]:
         if biography:
             break
 
-    money = _child_text(char, "money")
-    currency: dict[str, Any] = {}
-    if money:
-        currency = {"gp": _int(money)}
+    currency = _coins(_child_text(char, "money"))
 
     actor: dict[str, Any] = {
         "name": _child_text(char, "name", "Character"),
@@ -536,6 +556,10 @@ def _elem(parent: ET.Element, tag: str, text: Any = None) -> ET.Element:
     return el
 
 
+# Copper pieces per coin.
+COIN_VALUES = {"cp": 1, "sp": 10, "ep": 50, "gp": 100, "pp": 1000}
+
+
 def _weight_value(system: dict[str, Any]) -> Any:
     weight = system.get("weight")
     return weight.get("value") if isinstance(weight, dict) else weight
@@ -553,10 +577,10 @@ def to_xml(actor: dict[str, Any]) -> str:
     * Equipped state and weapon damage are not exported (the format does not
       model damage, and its equip encoding is ambiguous).
     """
-    items = actor.get("items", [])
-    system = actor.get("system", {})
-    abilities = system.get("abilities", {})
-    skills = system.get("skills", {})
+    items = actor.get("items") or []
+    system = actor.get("system") or {}
+    abilities = system.get("abilities") or {}
+    skills = system.get("skills") or {}
     details = system.get("details", {}) or {}
 
     def items_of(*types: str) -> list[dict[str, Any]]:
@@ -570,7 +594,7 @@ def to_xml(actor: dict[str, Any]) -> str:
     _elem(char, "abilities",
           ",".join(str(_int(abilities.get(code, {}).get("value"), 10)) for code in ABILITY_ORDER) + ",")
 
-    hp = system.get("attributes", {}).get("hp", {})
+    hp = (system.get("attributes") or {}).get("hp") or {}
     _elem(char, "hpMax", _int(hp.get("max")))
     _elem(char, "hpCurrent", _int(hp.get("value", hp.get("max"))))
     _elem(char, "xp", _int((details.get("xp") or {}).get("value")))
@@ -649,15 +673,17 @@ def to_xml(actor: dict[str, Any]) -> str:
     add_feats(char, other_feats)
 
     # Inventory.
-    for item in items_of("equipment", "weapon", "consumable", "loot", "tool"):
+    for item in items_of("equipment", "weapon", "consumable", "loot", "tool", "container", "backpack"):
         sy = item.get("system", {})
         name = item.get("name", "")
         if not name:
             continue
         ie = _elem(char, "item")
-        _elem(ie, "name", name)
+        quantity = _int(sy.get("quantity"), 1)
+        _elem(ie, "name", f"{name} (x{quantity})" if quantity > 1 else name)
         armor = sy.get("armor", {}) if isinstance(sy.get("armor"), dict) else {}
-        is_shield = "shield" in name.lower()
+        kind = sy["type"].get("value") if isinstance(sy.get("type"), dict) else ""
+        is_shield = item.get("type") == "equipment" and kind == "shield"
         if item.get("type") == "equipment" and armor.get("value") and not is_shield:
             _elem(ie, "type", 1)
             _elem(ie, "ac", _int(armor.get("value")))
@@ -670,10 +696,10 @@ def to_xml(actor: dict[str, Any]) -> str:
         if weight:
             _elem(ie, "weight", weight)
 
-    currency = system.get("currency", {}) or {}
-    total_gp = _int(currency.get("gp")) + _int(currency.get("pp")) * 10
-    if total_gp:
-        _elem(char, "money", f"{total_gp:.1f}")
+    currency = system.get("currency") or {}
+    copper = sum(_int(currency.get(coin)) * worth for coin, worth in COIN_VALUES.items())
+    if copper:
+        _elem(char, "money", f"{copper / 100:.2f}" if copper % 10 else f"{copper / 100:.1f}")
 
     ET.indent(pc, space="  ")
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(pc, encoding="unicode")
