@@ -544,6 +544,19 @@ def max_hit_points(actor: dict[str, Any], ctx: dict[str, int]) -> int | None:
     return total + flat_bonus(bonuses.get("level"), ctx) * ctx["@details.level"] + flat_bonus(bonuses.get("overall"), ctx)
 
 
+def missing_hit_point_levels(actor: dict[str, Any]) -> str:
+    """Notice for class levels without recorded hit points, which Foundry counts as zero."""
+    if actor["system"]["attributes"]["hp"].get("max") not in (None, ""):
+        return ""
+    missing = []
+    for cls in find_items(actor, "class"):
+        record = next((entry for entry in advancement_records(cls) if entry.get("type") == "HitPoints"), {})
+        count = to_int(cls["system"].get("levels")) - sum(1 for gained in _mapping(record.get("value")).values() if gained)
+        if count > 0:
+            missing.append(f"{count} {cls['name']} level{'s' if count > 1 else ''}")
+    return f"Maximum hit points are too low: nothing is recorded for {', '.join(missing)}." if missing else ""
+
+
 def hit_dice(actor: dict[str, Any]) -> tuple[str, int]:
     """("1d10 + 9d6", dice spent), across every class."""
     pools: dict[int, int] = {}
@@ -1114,6 +1127,8 @@ def sheet_context(actor: dict[str, Any]) -> dict[str, Any]:
     if hp_max is None:
         hp_max = to_int(hp.get("value"))
         notices.append("Maximum hit points are not in this export, so the sheet shows the current value.")
+    elif gap := missing_hit_point_levels(actor):
+        notices.append(gap)
     armor_class, shield_bonus = derive_armor_class(actor, ctx)
     hit_dice_label, hit_dice_spent = hit_dice(actor)
     size_code = str(traits.get("size") or "")
@@ -1202,6 +1217,8 @@ def fightclub_actor(actor: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if hp_max is None:
         hp_max = to_int(hp.get("value"))
         losses.append("Maximum hit points are not in this export, so the current value was used.")
+    elif gap := missing_hit_point_levels(actor):
+        losses.append(gap)
     hp["max"] = hp_max
 
     totals = {level: 0 for level in range(1, 10)}

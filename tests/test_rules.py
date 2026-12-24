@@ -256,6 +256,12 @@ class ActiveEffectTests(unittest.TestCase):
         context = sheet_context(make_actor(feat, elf, classes=[rogue]))
         self.assertEqual((context["hp_max"], context["speed"]), (15, 40))
 
+    def test_levels_without_recorded_hit_points_are_reported(self) -> None:
+        levels = [{"type": "HitPoints", "value": {"1": "max", "2": "avg"}}]
+        classes = [make_class("Rogue", 2, advancement=levels), make_class("Wizard", 3, 6)]
+        self.assertIn("nothing is recorded for 3 Wizard levels", " ".join(sheet_context(make_actor(classes=classes))["notices"]))
+        self.assertNotIn("recorded", " ".join(sheet_context(make_actor(classes=classes[:1]))["notices"]))
+
     def test_jack_of_all_trades(self) -> None:
         feat = make_item("feat", "Jack", [make_effect("Jack", ("flags.dnd5e.jackOfAllTrades", OVERRIDE, "1"))])
         self.assertEqual(skill(make_actor(feat), "Athletics"), "+0")  # -1 STR, half of +3

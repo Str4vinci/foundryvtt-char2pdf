@@ -84,7 +84,8 @@ Foundry once.
 - Attacks: finesse, magic weapon bonuses, proficiency with single weapons, and
   extra damage are included.
 - Maximum hit points are worked out from the class levels when the export leaves
-  them empty. Spell slots show the total, not what was left on export day.
+  them empty, and levels without a recorded value are reported. Spell slots show
+  the total, not what was left on export day.
 - Warlock Pact slots, hit dice of several classes, and the speed and bonus
   fields of dnd5e 6.x are read. Older 3.x layouts still work.
 - Active effects are applied. What cannot be applied is listed above the sheet
