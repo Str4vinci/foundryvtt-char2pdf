@@ -120,6 +120,12 @@ def _eval_formula_node(node: ast.AST) -> float:
 
 
 def resolve_formula(raw: Any, ctx: dict[str, int]) -> int:
+    """The value of a formula, or 0 when it cannot be worked out."""
+    return try_formula(raw, ctx) or 0
+
+
+def try_formula(raw: Any, ctx: dict[str, int]) -> int | None:
+    """The value of a formula, or None when it uses syntax that is not supported."""
     if isinstance(raw, bool):
         return 0
     if isinstance(raw, (int, float)):
@@ -155,7 +161,7 @@ def resolve_formula(raw: Any, ctx: dict[str, int]) -> int:
         expr = re.sub(r"@[\w.\-]+", substitute_ref, expr)
         return int(round(_eval_formula_node(ast.parse(expr, mode="eval"))))
     except Exception:
-        return 0
+        return None
 
 
 def advancement_records(item: dict[str, Any]) -> list[dict[str, Any]]:

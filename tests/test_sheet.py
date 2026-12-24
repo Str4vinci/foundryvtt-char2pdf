@@ -73,6 +73,15 @@ class CompletenessTests(unittest.TestCase):
         self.assert_all_shown(html, ["3x Potion of Healing", "1x Cloak · attuned", "<strong>Resistances:</strong> Fire",
                                      "<strong>Mastery:</strong> Longsword", "1d10 + 9d6"])
 
+    def test_untyped_features_are_sorted_by_what_they_require(self) -> None:
+        items = [make_item("feat", name, requirements=needs) for name, needs in (
+            ("Druidic", "Druid 1"), ("Combat Wild Shape", "Druid 2 (Moon)"), ("Defense", "Fighter 1, Druid 2"),
+            ("Age", ""), ("Criminal Contact", "Criminal"), ("Lucky", None))]
+        groups = sheet_context(make_actor(*items, classes=[make_class("Druid", 2)]))["feature_groups"]
+        self.assertEqual({group: [entry["name"] for entry in entries] for group, entries in groups.items()}, {
+            "Class Features": ["Druidic", "Combat Wild Shape", "Defense"], "Ancestry": ["Age"],
+            "Feats": ["Criminal Contact", "Lucky"]})
+
     def test_descriptions_are_opt_in(self) -> None:
         feat = make_item("feat", "Alert", description={"value": "<p>You notice things early.</p>"})
         self.assertNotIn("You notice things early.", render(make_actor(feat)))
