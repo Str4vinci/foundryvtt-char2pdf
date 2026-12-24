@@ -121,6 +121,7 @@ This writes an HTML sheet — themed to the actor's class — into `output/`. Co
 | `--mode light\|dark\|mono` | Initial color mode (`mono` is tuned for grayscale printing) |
 | `--paper a4\|letter` | Page size (default: `a4`) |
 | `--all-themes` | Render one HTML per registered theme |
+| `--descriptions` | Add pages with the text of features and spells |
 | `--no-footer` | Omit the attribution/disclaimer footer |
 | `--system dnd5e` | Force the game system instead of auto-detecting |
 | `--print-browser PATH` | Use a specific browser for PDF export |
@@ -154,12 +155,17 @@ This is a best-effort conversion — the target format cannot represent everythi
 
 - Final ability scores are written as the base scores with no racial/ASI modifiers, so the totals display correctly without double-counting.
 - **Weapon damage** is not written (the format has no field for it), items are **not marked equipped**, and features are exported as plain-text entries.
+- Only the **highest-level class** of a multiclass character is written. Add the others in the app.
+- **Expertise** becomes plain proficiency.
+- **Coins** become one amount in gold pieces, and stack sizes go into the item name, as in `Arrows (x20)`. Importing the file here reads both back.
+
+The converter prints a `note:` line for each class or expertise it had to simplify. Only `dnd5e` characters can be converted.
 
 Verify the imported character in the app before relying on it.
 
 ## Tests
 
-Run the smoke tests with:
+Run the tests with:
 
 ```bash
 python3 -m unittest discover -s tests
@@ -169,7 +175,8 @@ python3 -m unittest discover -s tests
 
 - Output filenames are derived from the actor name in the export.
 - HTML sheets include editable trackers and notes stored in browser `localStorage`, and the PDF is rendered from that same HTML (opening the HTML and using Print produces the same layout).
-- Exports do not always include every derived value, so the script computes core values such as proficiency bonus, skill bonuses, AC, initiative, and spell save DC from the actor data.
+- Exports hold what you entered in Foundry, not what Foundry calculates from it. The script works out armor class, hit points, spell slots, attacks and the other derived values itself, including active effects. Anything it cannot work out is listed above the sheet on screen, in the web UI, and as `note:` lines in the terminal. These lists are not printed, so read them before you print.
+- If you regenerate a character, changed numbers replace the edits you saved in the browser. For edited text, the sheet asks which version to keep.
 
 ## Roadmap
 

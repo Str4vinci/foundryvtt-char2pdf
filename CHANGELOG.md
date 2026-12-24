@@ -69,8 +69,63 @@ this file.
   legal in JSON but illegal in XML 1.0 and used to produce XML that no parser
   would re-read.
 
+### Sheet accuracy
+
+Foundry exports hold the values you typed in, not the ones Foundry calculates.
+The sheet now does those calculations itself, following the rules of the dnd5e
+system (checked against release 6.1.2). Please compare a printed sheet with
+Foundry once.
+
+- Armor class: a worn cloak, ring or other clothing no longer replaces the base
+  of 10. Heavy armor ignores Dexterity, and unarmored defense, natural or fixed
+  armor class, magic bonuses and attunement count.
+- Attacks: finesse, magic weapon bonuses, proficiency with single weapons, and
+  extra damage are included.
+- Maximum hit points are worked out from the class levels when the export leaves
+  them empty. Spell slots show the total, not what was left on export day.
+- Warlock Pact slots, hit dice of several classes, and the speed and bonus
+  fields of dnd5e 6.x are read. Older 3.x layouts still work.
+- Active effects are applied. What cannot be applied is listed above the sheet
+  on screen, in the web UI, and as `note:` lines in the terminal.
+
+### Nothing left out
+
+- Potions and other consumables are in the equipment list.
+- Long lists of weapons, features and spells continue on an extra page instead
+  of being cut. Unprepared spells are listed by level.
+- Resistances, immunities, weapon masteries, attunement and subclass resources
+  are shown.
+- New `--descriptions` flag (a checkbox in the web UI) adds pages with the text
+  of features and spells.
+
+### Saved edits
+
+- When a character is exported again, changed numbers replace older edits. Edited
+  text is kept, and the sheet asks which version to use.
+- Trackers belong to a feature, not to its place in the list, so gaining a new
+  feature no longer moves the ticks.
+- Names in any script get their own file. `Ярослав` and `小林` both used to become
+  `character`. Accented names change file name: `Élan` is now `elan`, not `lan`.
+
+### Printing
+
+- Long text runs on to the next page instead of being cut or leaving pages almost
+  blank. Page one keeps its layout in every theme on A4 and Letter; what does not
+  fit moves to the extra page. Spell tags stay on one line (about 30 spells fit on a page, not 10).
+
+### Fight Club XML
+
+- Export writes calculated hit points and spell slots, stack sizes, and all coins
+  as one amount in gold. It refuses characters from other game systems, and lists
+  what it had to leave out, such as the smaller classes of a multiclass character.
+- Import no longer treats every item with "shield" in its name as a shield.
+
 ### Changed
 
+- The generator is split into modules: `dnd5e_actor.py` (reading an export),
+  `dnd5e_formulas.py`, `dnd5e_rules.py` (derived values), `sheet_template.py`
+  (HTML and CSS), `themes.py`, and `generate_character_sheet.py` (command line).
+- The Windows workflow attaches `char2pdf.exe` to a published release.
 - PDF export no longer passes `--allow-file-access-from-files` to the browser
   (the generated sheet is self-contained; file:// read access stays locked
   down). A failing or hung browser now raises a clear error that includes the
@@ -84,8 +139,7 @@ this file.
   of a hand-maintained list, and drops a leftover "no tests yet" guard.
 - Actor fields that are present but `null` (abilities, attributes, skills,
   spells, currency, items) no longer crash derivation; they are treated like
-  missing fields. Output for valid exports is byte-identical (verified over all
-  theme x mode x paper x footer combinations).
+  missing fields.
 - The web UI's shared upload state is now lock-protected and rendered from
   atomic snapshots, so two browser tabs can no longer mix one actor's context
   with another's during concurrent preview/generate requests.
@@ -96,6 +150,14 @@ this file.
 
 ### Fixed
 
+- PDF export reported success when the browser wrote nothing, for example because
+  it was already open. It now uses a browser profile of its own, checks the file,
+  and keeps the previous PDF if printing fails.
+- A missing, broken or non-character file gives one `error:` line and exit code 2
+  instead of a traceback. Files saved with a byte-order mark are accepted.
+- Web UI: choosing the same file again reloads it, a file can be dropped anywhere,
+  and the drop zone works from the keyboard. The preview is read-only, because
+  edits made there never reached the download.
 - Formulas glued to a reference (e.g. `@abilities.int.mod-1`, `@prof-1`) no longer
   swallow the trailing `-N` as part of the reference name, which made resource
   pip counts silently evaluate to zero. Spaced formulas and hyphenated

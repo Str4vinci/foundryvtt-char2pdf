@@ -187,6 +187,18 @@ PAPER_PROFILES = {
     "letter": "size: Letter; margin: 0.35in;",
 }
 
+# Letter is 18 mm shorter than A4. Without this, the ability column of the themes
+# with wide typefaces is taller than the page and moves to page two.
+LETTER_PRINT_CSS = """
+    @media print {
+      .dnd-layout-ability-card { padding: 5px 8px; }
+      .ability-heading { margin-bottom: 3px; padding-bottom: 3px; }
+      .ability-skill-group { margin-top: 3px; padding-top: 3px; }
+      .ability-skill-list { gap: 1px; }
+      .ability-save, .ability-skill-list { line-height: 1.12; }
+    }
+"""
+
 
 def render_spell_library(library: dict[int, list[str]]) -> str:
     """Known or spellbook spells that are not prepared, one line per level."""
@@ -260,7 +272,9 @@ def render_descriptions_page(data: dict[str, Any], emblem: str) -> str:
 # the page is full. The rest moves to a "Continued" page: nothing is left out.
 PAGE_ONE_LIMITS = {"attacks": (5, 3), "Feats": (10, 5), "Ancestry": (10, 5), "Class Features": (12, 6)}
 # Printed height next to the ability scores, in mm.
-PAGE_ONE_HEIGHT = {"a4": 192, "letter": 174}
+PAGE_ONE_HEIGHT = {"a4": 190, "letter": 166}
+# The training panel without its text lines: title, armor tokens, coin purse.
+TRAINING_FRAME = 34
 
 
 def page_one_limits(data: dict[str, Any], training_lines: list[str], paper: str) -> dict[str, int]:
@@ -274,15 +288,25 @@ def page_one_limits(data: dict[str, Any], training_lines: list[str], paper: str)
         attacks = sum(2.4 + 3.1 * max(1, math.ceil(length / 22)) for length in notes) + 5.5 * max(0, 3 - len(notes))
         features = 4.3 * (math.ceil(shown["Class Features"] / 2) + max(shown["Feats"], shown["Ancestry"], 1))
         training = 4.6 * sum(math.ceil(len(line) / 56) for line in training_lines)
-        return 12 + attacks + 28 + features + 34 + training + 10  # panel frames, tokens, coins, gaps
+        return 12 + attacks + 28 + features + TRAINING_FRAME + training + 10  # panel frames and gaps
 
+    full = dict(shown)
     for key, (_most, least) in PAGE_ONE_LIMITS.items():
         while shown[key] > least and height() > PAGE_ONE_HEIGHT[paper]:
             shown[key] -= 1
-    return shown
+    if height() <= PAGE_ONE_HEIGHT[paper]:
+        return shown | {"training": 1}
+    # Too much even with short lists. Move the training panel in one piece, so
+    # the browser does not break the page wherever it likes.
+    training_lines = []
+    shown |= full
+    for key, (_most, least) in PAGE_ONE_LIMITS.items():
+        while shown[key] > least and height() - TRAINING_FRAME > PAGE_ONE_HEIGHT[paper]:
+            shown[key] -= 1
+    return shown | {"training": 0}
 
 
-def render_continued_page(data: dict[str, Any], limits: dict[str, int], emblem: str) -> str:
+def render_continued_page(data: dict[str, Any], limits: dict[str, int], training_panel: str, emblem: str) -> str:
     """Attacks and features that did not fit on page one."""
     panels = []
     attacks = data["attacks"][limits["attacks"]:]
@@ -293,9 +317,11 @@ def render_continued_page(data: dict[str, Any], limits: dict[str, int], emblem: 
         rest = data["feature_groups"].get(group, [])[limits[group]:]
         if rest:
             panels.append((title, " dnd-layout-tall-panel", render_v2_list(rest)))
-    if not panels:
+    if limits["training"]:
+        training_panel = ""
+    if not panels and not training_panel:
         return ""
-    body = "".join(
+    body = training_panel + "".join(
         f'''
         <section class="dnd-layout-panel dnd-layout-breakable-panel{extra}">
           <div class="dnd-layout-section-title">{esc(title)}</div>
@@ -454,6 +480,17 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
         f'<label class="dnd-layout-coin-card"><span class="dnd-layout-label">{esc(code.upper())}</span>{field(data["currency_counts"][code], f"dnd-layout-coin-{code}", "dnd-layout-input", numeric=True)}</label>'
         for code in ["cp", "sp", "ep", "gp", "pp"]
     )
+    training_panel = f'''
+            <section class="dnd-layout-panel dnd-layout-training-panel">
+              <div class="dnd-layout-section-title">Training & Senses</div>
+              <div class="dnd-layout-token-row">{armor_training}</div>
+              {training_html}
+              <div class="dnd-layout-note-line">{esc(passive_line)}</div>
+              <div class="dnd-layout-note-line">{esc(senses_line)}</div>
+              <div class="dnd-layout-inline-divider"></div>
+              <div class="dnd-layout-subtitle">Coin Purse</div>
+              <div class="dnd-layout-coin-grid dnd-layout-coin-grid-compact">{coin_fields}</div>
+            </section>'''
 
     spellcasting_section_html = ""
     if data["is_spellcaster"]:
@@ -679,21 +716,12 @@ def render_dnd_layout_template(data: dict[str, Any], sheet_id: str, style: str =
               </section>
             </div>
 
-            <section class="dnd-layout-panel dnd-layout-training-panel">
-              <div class="dnd-layout-section-title">Training & Senses</div>
-              <div class="dnd-layout-token-row">{armor_training}</div>
-              {training_html}
-              <div class="dnd-layout-note-line">{esc(passive_line)}</div>
-              <div class="dnd-layout-note-line">{esc(senses_line)}</div>
-              <div class="dnd-layout-inline-divider"></div>
-              <div class="dnd-layout-subtitle">Coin Purse</div>
-              <div class="dnd-layout-coin-grid dnd-layout-coin-grid-compact">{coin_fields}</div>
-            </section>
+            {training_panel if limits["training"] else ""}
           </div>
         </div>
       </section>
 
-      {render_continued_page(data, limits, emblem)}
+      {render_continued_page(data, limits, training_panel, emblem)}
       <section class="dnd-layout-page dnd-layout-equipment-page">
         <div class="dnd-layout-page-head">
           <div>
@@ -2338,6 +2366,8 @@ def render_character_sheet(
 
     overrides = _sheet_mode_overrides(style, theme_palette=theme_palette)
     fonts = embedded_font_css(style, palette_decoration)
+    if paper == "letter":
+        overrides += LETTER_PRINT_CSS
     html = html.replace("</style>", overrides + fonts + "\n</style>", 1)
 
     toggle_btn = '<button type="button" id="print-sheet">Print / Save PDF</button>'

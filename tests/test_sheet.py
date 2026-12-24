@@ -41,6 +41,16 @@ class CompletenessTests(unittest.TestCase):
         html = render(make_actor(make_weapon("Rapier"), *features(8)))
         self.assertNotIn("Continued", html)
 
+    def test_training_moves_in_one_piece_when_page_one_is_full(self) -> None:
+        note = {"value": "A fine weapon with a long and storied history of use."}
+        items = [make_weapon(f"Weapon {index}", description=note) for index in range(5)]
+        items += features(20) + features(10, "race", "Trait") + features(10, "feat", "Feat")
+        traits = {"languages": {"value": ["common", "elvish"]}, "dr": {"value": ["fire"]}, "ci": {"value": ["charmed"]}}
+        for paper in ("a4", "letter"):
+            html = render_character_sheet(sheet_context(make_actor(*items, traits=traits)), "probe", paper=paper)
+            self.assertEqual(html.count("Training & Senses"), 1)
+            self.assertLess(html.index("Attacks & Features, Continued"), html.index("Training & Senses"))
+
     def test_every_spell_is_listed(self) -> None:
         ready = [make_item("spell", f"Ready {index:02d}", level=1 + index % 9, prepared=1) for index in range(40)]
         waiting = [make_item("spell", f"Waiting {index}", level=2, prepared=0) for index in range(5)]
