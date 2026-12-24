@@ -2,24 +2,24 @@ name: Windows EXE
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     branches:
       - main
     paths:
       - ".github/workflows/windows-exe.yml"
       - "char2pdf.spec"
-      - "char2pdf_desktop.py"
-      - "generate_character_sheet.py"
+      - "*.py"
+      - "fonts/**"
       - "requirements-build.txt"
-      - "webui.py"
   pull_request:
     paths:
       - ".github/workflows/windows-exe.yml"
       - "char2pdf.spec"
-      - "char2pdf_desktop.py"
-      - "generate_character_sheet.py"
+      - "*.py"
+      - "fonts/**"
       - "requirements-build.txt"
-      - "webui.py"
 
 jobs:
   build:
@@ -51,3 +51,23 @@ jobs:
         with:
           name: char2pdf-windows-exe
           path: dist/char2pdf.exe
+
+  attach:
+    name: Attach executable to the release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download executable artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: char2pdf-windows-exe
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" char2pdf.exe --clobber
