@@ -25,6 +25,9 @@ from dnd5e_formulas import (
     to_number,
 )
 
+ABILITY_WORDS = {
+    "str": "Strength", "dex": "Dexterity", "con": "Constitution", "int": "Intelligence", "wis": "Wisdom", "cha": "Charisma",
+}
 MOVEMENT_TYPES = ("walk", "burrow", "climb", "fly", "swim")
 SENSE_TYPES = ("darkvision", "blindsight", "tremorsense", "truesight")
 
@@ -264,6 +267,31 @@ _IRRELEVANT = re.compile(
 )
 
 
+# Field paths a reader is likely to meet in a notice, in words.
+_FIELD_NAMES = [
+    (r"bonuses\.abilities\.save", "all saving throws"),
+    (r"bonuses\.abilities\.check", "all ability checks"),
+    (r"bonuses\.abilities\.skill", "all skill checks"),
+    (r"bonuses(\.\w+)?\.attack", "attack rolls"),
+    (r"bonuses\.spell\.dc", "the spell save DC"),
+    (r"abilities\.(\w+)\.bonuses\.(\w+)", r"\1 \2s"),
+    (r"abilities\.(\w+)\.value", r"the \1 score"),
+    (r"skills\.(\w+)\..*", r"the skill “\1”"),
+    (r"attributes\.init\..*", "initiative"),
+    (r"attributes\.ac\..*", "armor class"),
+    (r"attributes\.hp\..*", "hit points"),
+    (r"attributes\.movement\..*", "speed"),
+]
+
+
+def _field_name(path: str) -> str:
+    for pattern, words in _FIELD_NAMES:
+        match = re.fullmatch(pattern, path)
+        if match:
+            return re.sub(r"\w+", lambda word: ABILITY_WORDS.get(word[0], word[0]), match.expand(words))
+    return path
+
+
 def _is_suppressed(item: dict[str, Any]) -> bool:
     """Whether Foundry ignores this item's effects: not worn, or not attuned."""
     system = item["system"]
@@ -328,7 +356,7 @@ def _apply_change(actor: dict[str, Any], change: dict[str, Any], ctx: dict[str, 
         return None  # token, lighting, and module data: nothing the sheet shows
     path = _canonical_path(key.removeprefix("system."))
     system = actor["system"]
-    unsupported = f"changes {path}, which the sheet cannot work out"
+    unsupported = f"changes {_field_name(path)}, which the sheet cannot work out"
     if mode == _CUSTOM and path != "attributes.ac.calc":
         return unsupported
 
@@ -363,12 +391,12 @@ def _apply_change(actor: dict[str, Any], change: dict[str, Any], ctx: dict[str, 
             return unsupported
         _set_path(system, path, f"{current} + {text.lstrip('+ ')}" if current and mode == _ADD else text)
         if has_dice(text) and not path.endswith(".damage"):
-            return f"adds {text.lstrip('+ ')} to {path}: roll it separately, the sheet prints flat bonuses only"
+            return f"adds {text.lstrip('+ ')} to {_field_name(path)}: roll it separately, the sheet prints flat bonuses only"
         return None
     if _NUMBER_FIELDS.match(path):
         delta = _strict_number(text, ctx)
         if delta is None:
-            return f"sets {path} to {text!r}, which the sheet cannot work out"
+            return f"sets {_field_name(path)} to {text!r}, which the sheet cannot work out"
         if path == "attributes.hp.max" and mode == _ADD and system["attributes"]["hp"].get("max") in (None, ""):
             path = "attributes.hp.bonuses.overall"  # keep "calculated from class levels" intact
             _set_path(system, path, f"{_get_path(system, path) or 0} + {int(delta)}")

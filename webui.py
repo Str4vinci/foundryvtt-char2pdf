@@ -20,10 +20,8 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-import dnd5e_rules
-import fightclub
 import generate_character_sheet as gen
 import sheet_template
 import systems
@@ -77,7 +75,7 @@ def load_actor(actor: dict) -> dict:
     default = adapter.default_theme(actor) or "ledger"
     default = default if default in themes.THEMES else "ledger"
     name = actor.get("name") or "Unnamed Character"
-    sheet_id = dnd5e_rules.slugify(actor.get("name", "sheet"))
+    sheet_id = gen.name_slug(name)
     with _LOCK:
         STATE.adapter = adapter
         STATE.context = context
@@ -89,6 +87,7 @@ def load_actor(actor: dict) -> dict:
         "sheet_id": sheet_id,
         "default_theme": default,
         "class_line": context.get("class_line", ""),
+        "notices": context.get("notices", []),
     }
 
 
@@ -121,10 +120,11 @@ def _resolve(theme: str) -> tuple[str, dict]:
     return resolved
 
 
-def render_preview(theme: str, mode: str | None, paper: str = "a4") -> str:
+def render_preview(theme: str, mode: str | None, paper: str = "a4", descriptions: bool = False) -> str:
     """Full sheet HTML for the current actor in `theme` (for the preview iframe).
 
-    The in-sheet toolbar is hidden so the preview shows just the sheet. The
+    The in-sheet toolbar and notices are hidden (the sidebar has both), and the
+    sheet is inert: edits made here would not reach the downloaded file. The
     color mode is applied two ways: baked in here as the initial theme, and
     (authoritatively) via the iframe's `?theme=<mode>` query, which the sheet's
     own script honors as an override.
@@ -134,7 +134,7 @@ def render_preview(theme: str, mode: str | None, paper: str = "a4") -> str:
         raise ValueError("No actor loaded.")
     _, entry = _resolve(theme)
     html = adapter.render(
-        context,
+        {**context, "include_descriptions": descriptions},
         sheet_id,
         style=entry["base"],
         initial_theme=mode or entry.get("default_mode"),
@@ -143,15 +143,12 @@ def render_preview(theme: str, mode: str | None, paper: str = "a4") -> str:
         include_footer=True,
         paper=paper,
     )
-    return html.replace(
-        "</head>",
-        "<style>.sheet-toolbar{display:none !important;}</style></head>",
-        1,
-    )
+    html = html.replace("</head>", "<style>.sheet-notices,.sheet-toolbar{display:none !important;}</style></head>", 1)
+    return html.replace("<body ", "<body inert ", 1)
 
 
 def generate_files(theme: str, mode: str | None, paper: str, footer: bool,
-                   want_pdf: bool, output_dir: Path) -> dict:
+                   want_pdf: bool, output_dir: Path, descriptions: bool = False) -> dict:
     """Write the HTML sheet (and optionally a PDF) to `output_dir`.
 
     HTML always succeeds when an actor is loaded; PDF failures are reported
@@ -163,7 +160,7 @@ def generate_files(theme: str, mode: str | None, paper: str, footer: bool,
     output_dir.mkdir(parents=True, exist_ok=True)
     label, entry = _resolve(theme)
     html_path = gen._render_one_theme(
-        context, sheet_id, output_dir, label, dict(entry), mode,
+        {**context, "include_descriptions": descriptions}, sheet_id, output_dir, label, dict(entry), mode,
         include_footer=footer, paper=paper, adapter=adapter,
     )
     result: dict = {"html": html_path.name, "theme": label}
@@ -323,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
         if mode not in themes.MODE_CHOICES:
             mode = None
         try:
-            html = render_preview(theme, mode, paper)
+            html = render_preview(theme, mode, paper, descriptions=query.get("descriptions") == ["1"])
         except Exception as exc:
             self._internal_error(exc, "rendering the preview")
             return
@@ -333,29 +330,18 @@ class Handler(BaseHTTPRequestHandler):
         raw_bytes = self._read_body()
         if raw_bytes is None:
             return
-        raw = raw_bytes.decode("utf-8", errors="replace")
-        if fightclub.looks_like_fightclub(raw):
-            try:
-                actor = fightclub.parse_actor(raw)
-            except fightclub.FightClubParseError as exc:
-                self._err(HTTPStatus.BAD_REQUEST, str(exc))
-                return
-        else:
-            try:
-                actor = json.loads(raw or "{}")
-            except json.JSONDecodeError as exc:
-                self._err(HTTPStatus.BAD_REQUEST, f"That file is not valid JSON or Fight Club XML: {exc}")
-                return
-            if not isinstance(actor, dict):
-                self._err(HTTPStatus.BAD_REQUEST, "Expected a Foundry actor JSON object or Fight Club XML.")
-                return
+        try:
+            actor = gen.parse_actor_text(raw_bytes.decode("utf-8", errors="replace"))
+        except gen.ActorFileError as exc:
+            self._err(HTTPStatus.BAD_REQUEST, str(exc))
+            return
         try:
             summary = load_actor(actor)
         except systems.UnsupportedSystemError as exc:
             self._err(HTTPStatus.BAD_REQUEST, str(exc))
             return
         except Exception as exc:
-            self._err(HTTPStatus.BAD_REQUEST, f"Could not read that actor: {exc}")
+            self._internal_error(exc, "reading that character")
             return
         self._json(summary)
 
@@ -371,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError as exc:
             self._err(HTTPStatus.BAD_REQUEST, f"Invalid request: {exc}")
             return
+        if not isinstance(opts, dict):
+            self._err(HTTPStatus.BAD_REQUEST, "Invalid request: expected a JSON object.")
+            return
         theme = opts.get("theme") or STATE.default_theme
         mode = opts.get("mode") or None
         paper = opts.get("paper") or "a4"
@@ -383,7 +372,8 @@ class Handler(BaseHTTPRequestHandler):
             self._err(HTTPStatus.BAD_REQUEST, f"Unknown mode {mode!r}.")
             return
         try:
-            result = generate_files(theme, mode, paper, footer, want_pdf, OUTPUT_DIR)
+            result = generate_files(theme, mode, paper, footer, want_pdf, OUTPUT_DIR,
+                                    descriptions=bool(opts.get("descriptions", False)))
         except Exception as exc:
             self._internal_error(exc, "generating the sheet")
             return
@@ -391,14 +381,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_download(self, raw_name: str) -> None:
         # Sanitise: strip any directory components, only serve from OUTPUT_DIR.
-        safe = Path(raw_name).name
+        safe = Path(unquote(raw_name)).name
         target = (OUTPUT_DIR / safe).resolve()
         if target.parent != OUTPUT_DIR.resolve() or not target.is_file():
             self._err(HTTPStatus.NOT_FOUND, "File not found.")
             return
         ctype = "application/pdf" if safe.lower().endswith(".pdf") else "text/html; charset=utf-8"
         self._send(HTTPStatus.OK, target.read_bytes(), ctype,
-                   {"Content-Disposition": f'attachment; filename="{_attachment_name(safe)}"'})
+                   {"Content-Disposition": _content_disposition(safe)})
 
 
 def _attachment_name(name: str) -> str:
@@ -410,6 +400,17 @@ def _attachment_name(name: str) -> str:
     """
     cleaned = "".join(ch if ch.isalnum() or ch in ".-_" else "_" for ch in name).strip("._")
     return cleaned or "download"
+
+
+def _content_disposition(name: str) -> str:
+    """Attachment header for a name in any script.
+
+    Headers are Latin-1, so other names travel percent-encoded in ``filename*``
+    next to a plain ASCII fallback.
+    """
+    cleaned = _attachment_name(name)
+    fallback = _attachment_name(cleaned.encode("ascii", "replace").decode("ascii"))
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(cleaned)}"
 
 
 # --------------------------------------------------------------------------- #
@@ -571,6 +572,13 @@ _PAGE = r"""<!doctype html>
   #result .dl:hover { border-color: var(--accent); color: var(--accent); }
   #result .warn { color: #8a5a12; font-size: 11.5px; margin: 0; flex-basis: 100%; }
 
+  .notices { margin: 0 16px 10px; padding: 8px 10px; border: 1px solid #d9c08a; border-radius: 8px;
+             background: #fdf7e7; color: #6b4a12; font-size: 12px; }
+  .notices summary { cursor: pointer; font-weight: 600; }
+  .notices ul { margin: 6px 0 0; padding-left: 16px; max-height: 160px; overflow: auto; }
+  #drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  body.dropping .preview-pane { outline: 3px dashed var(--accent); outline-offset: -10px; }
+
   /* ---- preview ---- */
   .preview-pane { flex: 1; overflow: auto; display: flex; justify-content: center;
                   align-items: flex-start; padding: 24px; }
@@ -579,7 +587,8 @@ _PAGE = r"""<!doctype html>
      column below that), so the preview is rendered wide and scaled to fit. */
   .preview-stage { position: relative; }
   .preview-stage[hidden] { display: none; }
-  .preview-frame { transform-origin: top left; border: 0; background: #fff;
+  /* The preview is inert; let drops and scrolling reach the page around it. */
+  .preview-frame { pointer-events: none; transform-origin: top left; border: 0; background: #fff;
                    box-shadow: 0 10px 40px rgba(0,0,0,.14); border-radius: 6px; }
   .loading { position: fixed; top: 14px; right: 18px; background: var(--ink); color: #fff;
              padding: 6px 12px; border-radius: 20px; font-size: 12px; opacity: 0; transition: opacity .15s; }
@@ -597,7 +606,7 @@ _PAGE = r"""<!doctype html>
 
     <div id="banner" class="banner"></div>
 
-    <div id="drop">
+    <div id="drop" role="button" tabindex="0">
       <div class="big">Drop actor JSON or XML here</div>
       <div class="small">Foundry VTT JSON or Fight Club 5e XML &mdash; stays on your computer</div>
       <input id="file" type="file" accept=".json,application/json,.xml,text/xml,application/xml" hidden>
@@ -608,6 +617,11 @@ _PAGE = r"""<!doctype html>
       <div class="cls" id="actor-class"></div>
       <button class="change" id="btn-change">Choose a different file</button>
     </div>
+
+    <details class="notices" id="notices" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
 
     <div class="opts">
       <div class="field">
@@ -628,6 +642,10 @@ _PAGE = r"""<!doctype html>
       <div class="field full check">
         <input type="checkbox" id="opt-footer" checked>
         <label for="opt-footer">Include attribution footer</label>
+      </div>
+      <div class="field full check">
+        <input type="checkbox" id="opt-descriptions">
+        <label for="opt-descriptions">Add feature and spell descriptions</label>
       </div>
     </div>
 
@@ -653,7 +671,8 @@ _PAGE = r"""<!doctype html>
 <div class="loading" id="loading">Rendering…</div>
 
 <script>
-const state = { themes: [], theme: null, mode: "", paper: "a4", footer: true, ready: false };
+const state = { themes: [], theme: null, mode: "", paper: "a4", footer: true,
+                descriptions: false, ready: false };
 const $ = (id) => document.getElementById(id);
 
 function showError(msg) { const b = $("banner"); b.textContent = msg; b.classList.add("show"); }
@@ -673,6 +692,8 @@ async function uploadActor(file) {
   $("actor-class").textContent = data.class_line || "";
   $("actor").classList.add("show");
   $("drop").style.display = "none";
+  $("result").innerHTML = "";  // those links belong to the previous character
+  showNotices(data.notices || []);
   $("btn-html").disabled = false;
   $("btn-pdf").disabled = false;
   if (!state.themes.length) {
@@ -681,6 +702,18 @@ async function uploadActor(file) {
     buildThemeList();
   }
   selectTheme(data.default_theme);
+}
+
+function showNotices(notices) {
+  const box = $("notices");
+  box.hidden = !notices.length;
+  box.querySelector("summary").textContent =
+    notices.length + (notices.length === 1 ? " thing" : " things") + " to check against Foundry";
+  box.querySelector("ul").replaceChildren(...notices.map((text) => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }));
 }
 
 function buildThemeList() {
@@ -715,7 +748,8 @@ function buildThemeList() {
 function previewSrc(name) {
   return "/preview?palette=" + encodeURIComponent(name)
        + "&theme=" + encodeURIComponent(state.mode || "light")
-       + "&paper=" + state.paper;
+       + "&paper=" + state.paper
+       + (state.descriptions ? "&descriptions=1" : "");
 }
 
 function selectTheme(name) {
@@ -769,7 +803,8 @@ async function generate(wantPdf) {
     res = await fetch("/generate", {
       method: "POST",
       body: JSON.stringify({ theme: state.theme, mode: state.mode || null,
-                             paper: state.paper, footer: state.footer, pdf: wantPdf }),
+                             paper: state.paper, footer: state.footer,
+                             descriptions: state.descriptions, pdf: wantPdf }),
     });
     data = await res.json();
   } catch (e) {
@@ -804,14 +839,32 @@ function addLink(out, name, text) {
 const drop = $("drop"), input = $("file");
 drop.onclick = () => input.click();
 $("btn-change").onclick = (e) => { e.stopPropagation(); input.click(); };
-input.onchange = () => { if (input.files[0]) uploadActor(input.files[0]); };
-["dragover", "dragenter"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("hover"); }));
-["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("hover"); }));
-drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) uploadActor(f); });
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } };
+input.onchange = () => {
+  const file = input.files[0];
+  input.value = "";  // so picking the same file again after a re-export still counts as a change
+  if (file) uploadActor(file);
+};
+// Files can be dropped anywhere, also when a character is already loaded.
+// Without this the browser would leave the page to open the dropped file.
+const isFile = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+let dragDepth = 0;
+function dropping(on) { drop.classList.toggle("hover", on); document.body.classList.toggle("dropping", on); }
+window.addEventListener("dragenter", (e) => { if (isFile(e)) { e.preventDefault(); dragDepth++; dropping(true); } });
+window.addEventListener("dragover", (e) => { if (isFile(e)) e.preventDefault(); });
+window.addEventListener("dragleave", (e) => { if (isFile(e) && --dragDepth <= 0) { dragDepth = 0; dropping(false); } });
+window.addEventListener("drop", (e) => {
+  if (!isFile(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  dropping(false);
+  if (e.dataTransfer.files[0]) uploadActor(e.dataTransfer.files[0]);
+});
 
 $("opt-mode").onchange = (e) => { state.mode = e.target.value; if (state.ready) showPreview(); };
 $("opt-paper").onchange = (e) => { state.paper = e.target.value; if (state.ready) showPreview(); };
 $("opt-footer").onchange = (e) => { state.footer = e.target.checked; };
+$("opt-descriptions").onchange = (e) => { state.descriptions = e.target.checked; if (state.ready) showPreview(); };
 $("btn-html").onclick = () => generate(false);
 $("btn-pdf").onclick = () => generate(true);
 window.addEventListener("resize", fitPreview);

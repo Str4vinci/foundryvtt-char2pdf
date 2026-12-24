@@ -271,6 +271,8 @@ class ActiveEffectTests(unittest.TestCase):
         for name in ("Bless", "Odd", "Custom"):
             self.assertIn(name, notices)
         self.assertNotIn("Quiet", notices)
+        self.assertIn("adds 1d4 to all saving throws", notices)
+        self.assertIn("sets the Strength score to", notices)
 
 
 class BonusTests(unittest.TestCase):

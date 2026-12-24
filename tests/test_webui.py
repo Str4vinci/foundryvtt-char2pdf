@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import generate_character_sheet as sheet
@@ -139,6 +140,22 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("attachment", headers["Content-Disposition"])
         self.assertGreater(len(body), 0)
+
+    def test_names_in_other_scripts_can_be_downloaded(self) -> None:
+        self._req("POST", "/actor", json.dumps({**MINIMAL_ACTOR, "name": "Ярослав"}))
+        status, _, body = self._req("POST", "/generate", json.dumps({"theme": "nord"}))
+        self.assertEqual(status, 200)
+        name = json.loads(body)["html"]
+        self.assertTrue(name.startswith("ярослав"))
+        status, headers, _ = self._req("GET", "/download/" + urllib.parse.quote(name))
+        self.assertEqual(status, 200)
+        self.assertIn("filename*=UTF-8''%D1%8F", headers["Content-Disposition"])
+
+    def test_upload_reports_notices_and_preview_is_read_only(self) -> None:
+        _, _, body = self._req("POST", "/actor", json.dumps({**MINIMAL_ACTOR, "type": "npc"}))
+        self.assertIn("npc", json.loads(body)["notices"][0])
+        _, _, body = self._req("GET", "/preview?palette=nord")
+        self.assertIn(b"<body inert ", body)
 
     def test_download_rejects_traversal(self) -> None:
         status, _, _ = self._req("GET", "/download/../webui.py")
